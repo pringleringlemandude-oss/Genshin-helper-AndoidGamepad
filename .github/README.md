@@ -26,9 +26,11 @@ A minimal, strictly passive **Android 13 (`arm64-v8a`)** fork of [`tuanminh26596
   - **Small Map:** Hardware-accelerated native Android `Canvas` radar with HD terrain tiles, live player arrow + camera FOV cone, category filter (`All / Oculi / Chest / Puzzles / TP`), zoom `-`/`+`, and tap-to-select pins.
   - **Mini Guide:** Collapsible card showing target pin name, distance/compass bearing, HoYoLAB notes & reference screenshot, `✓ Done`, and `Next ›`.
   - **Drag & Resize Anywhere Safely:** Drag either header to position independently, drag the `⤡` corner to resize, and tap the right-edge `● HIDE / MAP` pill to toggle visibility. Both windows are strictly clamped outside the top-left minimap crop box to prevent self-capture.
-- **Native Odin 2 Back-Button Hotkeys (`M1` / `M2`):** Passive key-only Android Accessibility Service (`canRetrieveWindowContent="false"`, `canPerformGestures="false"`):
-  - **Left Back Button (`M1` / `BUTTON_C`):** Mark active pin done & advance to next pin.
-  - **Right Back Button (`M2` / `BUTTON_Z`):** Cycle to next nearby pin.
+- **Gamepad Hotkeys — Both Odin 2 Paddles & Upstream Controller Chords:** Passive key-only Android Accessibility Service (`canRetrieveWindowContent="false"`, `canPerformGestures="false"`):
+  - **AYN Odin 2 Pro Back Paddles:** `M1` (`BUTTON_C`) = Mark Done, `M2` (`BUTTON_Z`) = Next Pin (zero gameplay overlap).
+  - **Upstream `gh-core::gamepad` Chords (works on any Xbox / PlayStation / GameSir / Backbone controller):**
+    - `R3 + X` = Mark pin done · `R3 + B` = Undo last mark · `R3 + RB` = Next pin
+    - `R3 + Y` = Collapse/expand Mini Guide · `L3 + RB` = Toggle Small Map · `L3 + LB` = Hide/Show all overlays
 - **Two-Way HoYoLAB Cloud Sync:** Optional one-time HoYoLAB login pulls pins you already collected on PC and pushes every `M1` / `✓ Done` mark straight back to HoYoLAB Cloud.
 
 ---

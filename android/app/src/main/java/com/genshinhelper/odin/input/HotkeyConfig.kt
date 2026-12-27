@@ -2,6 +2,7 @@ package com.genshinhelper.odin.input
 
 import android.content.Context
 import android.view.KeyEvent
+import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 
 data class KeyBinding(
@@ -48,9 +49,11 @@ object HotkeyConfig {
     private const val KEY_M1_SCAN = "m1_scan_code"
     private const val KEY_M2_CODE = "m2_key_code"
     private const val KEY_M2_SCAN = "m2_scan_code"
+    private const val KEY_UPSTREAM_CHORDS = "upstream_chords_enabled"
 
     val m1MarkDone = AtomicReference(KeyBinding())
     val m2NextPin = AtomicReference(KeyBinding())
+    val upstreamChordsEnabled = AtomicBoolean(true)
     val learningTarget = AtomicReference(LearnTarget.NONE)
 
     @Volatile
@@ -71,6 +74,15 @@ object HotkeyConfig {
                 scanCode = p.getInt(KEY_M2_SCAN, 309),
             ),
         )
+        upstreamChordsEnabled.set(p.getBoolean(KEY_UPSTREAM_CHORDS, true))
+    }
+
+    fun setUpstreamChordsEnabled(context: Context, enabled: Boolean) {
+        upstreamChordsEnabled.set(enabled)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_UPSTREAM_CHORDS, enabled)
+            .apply()
     }
 
     fun saveM1(context: Context, binding: KeyBinding) {

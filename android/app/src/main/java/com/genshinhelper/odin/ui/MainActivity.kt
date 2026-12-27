@@ -58,6 +58,7 @@ class MainActivity : Activity() {
     private lateinit var bindM1Button: Button
     private lateinit var bindM2Button: Button
     private lateinit var enableAccessibilityButton: Button
+    private lateinit var upstreamChordsCheck: CheckBox
     private lateinit var smallMapCheck: CheckBox
     private lateinit var miniGuideCheck: CheckBox
     private lateinit var debugCropCheck: CheckBox
@@ -205,7 +206,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "Genshin Helper — Odin 2 Pro (v0.5.0)"
+            text = "Genshin Helper — Odin 2 Pro (v0.5.2)"
             textSize = 18f
             setTextColor(Color.rgb(245, 224, 175))
         }
@@ -396,11 +397,24 @@ class MainActivity : Activity() {
         hkRow.addView(enableAccessibilityButton)
         hotkeyBox.addView(hkRow)
 
+        upstreamChordsCheck = CheckBox(this).apply {
+            text = "Upstream Gamepad Chords: R3+X Mark · R3+B Undo · R3+RB Next · R3+Y Guide · L3+RB Map · L3+LB Hide"
+            textSize = 10.5f
+            setTextColor(Color.rgb(210, 225, 245))
+            isChecked = HotkeyConfig.upstreamChordsEnabled.get()
+            setPadding(0, 4, 0, 0)
+            setOnCheckedChangeListener { _, checked ->
+                HotkeyConfig.setUpstreamChordsEnabled(this@MainActivity, checked)
+                refreshUi()
+            }
+        }
+        hotkeyBox.addView(upstreamChordsCheck)
+
         val hkTip = TextView(this).apply {
-            text = "Tip: In Odin Settings -> Back Buttons, assign M1/M2 to unused keys (e.g. F1/F2 or custom keys) so Genshin ignores them."
+            text = "Odin 2 M1/M2 paddles work out of the box (BUTTON_C / BUTTON_Z); R3/L3 chords work on any standard Android controller."
             textSize = 10f
             setTextColor(Color.rgb(160, 175, 200))
-            setPadding(0, 4, 0, 0)
+            setPadding(0, 2, 0, 0)
         }
         hotkeyBox.addView(hkTip)
         leftCol.addView(hotkeyBox)

@@ -87,6 +87,7 @@ class OverlayManager(private val context: Context) {
     private var cachedMapMeta: MapMeta? = null
     private var nearbyPins: List<MapPin> = emptyList()
     private var selectedPin: MapPin? = null
+    private var lastMarkedPin: MapPin? = null
     private var lastLoadedGuidePinId: String? = null
     private var lastPinQueryMs: Long = 0L
     private var flashUntilMs: Long = 0L
@@ -128,14 +129,51 @@ class OverlayManager(private val context: Context) {
         updateHandleLabel()
     }
 
-    /** Triggered by Odin 2 Left Back Button (M1). Marks active pin collected, pushes to HoYoLAB Cloud, & jumps to next! */
+    /** Triggered by Odin 2 Left Back Button (M1) or upstream chord `R3 + X`. */
     fun markCurrentPinFromHotkey() {
         val cur = selectedPin
         if (cur == null) {
-            flashGuideBanner("M1: No nearby pin to mark")
+            flashGuideBanner("No nearby pin to mark")
             return
         }
+        lastMarkedPin = cur
         markPinAndSyncCloud(cur, isDelete = false, advanceAfterMark = true)
+    }
+
+    /** Triggered by upstream chord `R3 + B`. Undoes the most recently marked pin & syncs to HoYoLAB Cloud. */
+    fun undoLastMarkFromHotkey() {
+        val target = lastMarkedPin ?: selectedPin
+        if (target == null || !collectedStore.isCollected(target.id)) {
+            flashGuideBanner("Nothing to undo")
+            return
+        }
+        selectPin(target, forceExpandGuide = false)
+        markPinAndSyncCloud(target, isDelete = true, advanceAfterMark = false)
+        lastMarkedPin = null
+    }
+
+    /** Triggered by upstream chord `R3 + Y`. Collapses or expands the Mini Guide body. */
+    fun toggleGuideFromHotkey() {
+        guideBodyExpanded = !guideBodyExpanded
+        guideBody?.visibility = if (guideBodyExpanded) View.VISIBLE else View.GONE
+        guideCollapseBtn?.text = if (guideBodyExpanded) "▾" else "▸"
+    }
+
+    /** Triggered by upstream chord `L3 + RB`. Toggles Small Map visibility. */
+    fun toggleSmallMapFromHotkey() {
+        val root = mapRoot ?: return
+        val nextVisible = root.visibility != View.VISIBLE
+        root.visibility = if (nextVisible) View.VISIBLE else View.GONE
+        flashGuideBanner(if (nextVisible) "Small Map: ON" else "Small Map: OFF")
+    }
+
+    /** Triggered by upstream chord `L3 + LB`. Toggles both overlays on/off. */
+    fun toggleOverlaysFromHotkey() {
+        overlaysVisible = !overlaysVisible
+        val cfg = CaptureState.config.get()
+        mapRoot?.visibility = if (overlaysVisible && cfg.showSmallMap) View.VISIBLE else View.GONE
+        guideRoot?.visibility = if (overlaysVisible && cfg.showMiniGuide) View.VISIBLE else View.GONE
+        updateHandleLabel()
     }
 
     /** Reloads collected pin IDs after a HoYoLAB Cloud pull completes. */
@@ -640,6 +678,7 @@ class OverlayManager(private val context: Context) {
         val doneBtn = makeMiniBtn("✓ Done") {
             val cur = selectedPin ?: return@makeMiniBtn
             val unmark = collectedStore.isCollected(cur.id)
+            if (!unmark) lastMarkedPin = cur
             markPinAndSyncCloud(cur, isDelete = unmark, advanceAfterMark = !unmark)
         }
         val nextBtn = makeMiniBtn("Next ›") {

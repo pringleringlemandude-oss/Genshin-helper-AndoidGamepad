@@ -129,6 +129,26 @@ class ScreenCaptureService : Service() {
                 return START_NOT_STICKY
             }
 
+            ACTION_UNDO_LAST_MARK -> {
+                mainHandler.post { overlayManager?.undoLastMarkFromHotkey() }
+                return START_NOT_STICKY
+            }
+
+            ACTION_TOGGLE_GUIDE -> {
+                mainHandler.post { overlayManager?.toggleGuideFromHotkey() }
+                return START_NOT_STICKY
+            }
+
+            ACTION_TOGGLE_SMALL_MAP -> {
+                mainHandler.post { overlayManager?.toggleSmallMapFromHotkey() }
+                return START_NOT_STICKY
+            }
+
+            ACTION_TOGGLE_OVERLAYS -> {
+                mainHandler.post { overlayManager?.toggleOverlaysFromHotkey() }
+                return START_NOT_STICKY
+            }
+
             ACTION_CLOUD_PULL -> {
                 triggerCloudPullAsync()
                 return START_NOT_STICKY
@@ -690,6 +710,10 @@ class ScreenCaptureService : Service() {
         const val ACTION_CLEAR_COLLECTED = "com.genshinhelper.odin.action.CLEAR_COLLECTED"
         const val ACTION_MARK_CURRENT_PIN = "com.genshinhelper.odin.action.MARK_CURRENT_PIN"
         const val ACTION_NEXT_PIN = "com.genshinhelper.odin.action.NEXT_PIN"
+        const val ACTION_UNDO_LAST_MARK = "com.genshinhelper.odin.action.UNDO_LAST_MARK"
+        const val ACTION_TOGGLE_GUIDE = "com.genshinhelper.odin.action.TOGGLE_GUIDE"
+        const val ACTION_TOGGLE_SMALL_MAP = "com.genshinhelper.odin.action.TOGGLE_SMALL_MAP"
+        const val ACTION_TOGGLE_OVERLAYS = "com.genshinhelper.odin.action.TOGGLE_OVERLAYS"
         const val ACTION_CLOUD_PULL = "com.genshinhelper.odin.action.CLOUD_PULL"
         const val ACTION_SAVE_SNAPSHOT = "com.genshinhelper.odin.action.SAVE_SNAPSHOT"
 
