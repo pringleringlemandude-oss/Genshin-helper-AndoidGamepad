@@ -29,6 +29,7 @@ import com.genshinhelper.odin.input.HotkeyConfig
 import com.genshinhelper.odin.input.LearnTarget
 import com.genshinhelper.odin.input.OdinBackButtonService
 import com.genshinhelper.odin.overlay.CollectedPinsStore
+import com.genshinhelper.odin.overlay.PinFilterStore
 import kotlin.concurrent.thread
 
 /**
@@ -51,6 +52,7 @@ class MainActivity : Activity() {
     private lateinit var startStopButton: Button
     private lateinit var downloadMapButton: Button
     private lateinit var syncPinsButton: Button
+    private lateinit var choosePinsButton: Button
     private lateinit var cloudLoginButton: Button
     private lateinit var cloudSyncNowButton: Button
     private lateinit var cloudSignOutButton: Button
@@ -206,7 +208,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "Genshin Helper — Odin 2 Pro (v0.5.2)"
+            text = "Genshin Helper — Odin 2 Pro (v0.5.3)"
             textSize = 18f
             setTextColor(Color.rgb(245, 224, 175))
         }
@@ -266,9 +268,16 @@ class MainActivity : Activity() {
                 startService(Intent(this, ScreenCaptureService::class.java).setAction(ScreenCaptureService.ACTION_SYNC_PINS))
             }
         }
+        choosePinsButton = makeButton("Choose Pins...") {
+            val intent = Intent(this, PinPickerActivity::class.java).apply {
+                putExtra(PinPickerActivity.EXTRA_MAP_ID, CaptureState.latestPose.get()?.mapId ?: 2)
+            }
+            startActivityForResult(intent, REQ_PIN_PICKER)
+        }
         actionRow.addView(startStopButton)
         actionRow.addView(downloadMapButton)
         actionRow.addView(syncPinsButton)
+        actionRow.addView(choosePinsButton)
         leftCol.addView(actionRow)
 
         // Overlay toggles
@@ -655,6 +664,7 @@ class MainActivity : Activity() {
 
         syncPinsButton.isEnabled = running && !CaptureState.isSyncingPins.get()
         syncPinsButton.text = if (CaptureState.isSyncingPins.get()) "Syncing Pins..." else "Sync Pins"
+        choosePinsButton.text = "Pins: ${PinFilterStore.activeShortLabel(this)}"
 
         mapDataText.text = "Map Data: ${CaptureState.syncStatusText.get()}"
         mapDataText.setTextColor(
@@ -783,6 +793,14 @@ class MainActivity : Activity() {
                 )
             }
             refreshUi()
+        } else if (requestCode == REQ_PIN_PICKER && resultCode == RESULT_OK) {
+            if (CaptureState.isRunning.get()) {
+                startService(
+                    Intent(this, ScreenCaptureService::class.java)
+                        .setAction(ScreenCaptureService.ACTION_REFRESH_FILTER),
+                )
+            }
+            refreshUi()
         }
     }
 
@@ -790,5 +808,6 @@ class MainActivity : Activity() {
         private const val REQ_MEDIA_PROJECTION = 1001
         private const val REQ_NOTIFICATIONS = 1002
         private const val REQ_HOYOLAB_LOGIN = 1003
+        private const val REQ_PIN_PICKER = 1004
     }
 }

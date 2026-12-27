@@ -8,7 +8,7 @@ use gh_net::hd_assets::HoyolabHdTileProvider;
 use jni::JNIEnv;
 use jni::objects::{JClass, JObject, JString};
 use jni::sys::{jboolean, jbyteArray, jdouble, jdoubleArray, jint, jstring};
-use map_guide_bridge::{MapGuideStore, has_cached_pins};
+use map_guide_bridge::{MapGuideStore, has_cached_pins, list_pin_labels_from_disk};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
 use tracker_bridge::{AndroidTrackingSession, has_valid_map_data, sync_map_data};
@@ -369,6 +369,25 @@ pub extern "system" fn Java_com_genshinhelper_odin_cv_NativeCvBridge_nativeSyncM
             to_jstring(&env, &format!("ERR: {err}"))
         }
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_genshinhelper_odin_cv_NativeCvBridge_nativeGetPinLabelsJson(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    data_dir: JString<'_>,
+    map_id: jint,
+) -> jstring {
+    let labels = if let Some(mg) = clone_map_guide() {
+        mg.list_pin_labels(map_id)
+    } else if let Ok(dir) = env.get_string(&data_dir) {
+        let dir_str: String = dir.into();
+        list_pin_labels_from_disk(&PathBuf::from(dir_str), map_id)
+    } else {
+        Vec::new()
+    };
+    let json = serde_json::to_string(&labels).unwrap_or_else(|_| "[]".to_owned());
+    to_jstring(&env, &json)
 }
 
 #[unsafe(no_mangle)]

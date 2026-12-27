@@ -77,6 +77,13 @@ data class MapPin(
     val isWaypoint: Boolean,
 )
 
+data class PinLabelSummary(
+    val labelId: Int,
+    val name: String,
+    val category: String,
+    val count: Int,
+)
+
 data class PinGuideInfo(
     val ok: Boolean,
     val pinId: String,
@@ -194,6 +201,29 @@ object NativeCvBridge {
         }
     }
 
+    fun getPinLabels(dataDir: String, mapId: Int): List<PinLabelSummary> {
+        if (!isLoaded) return emptyList()
+        return try {
+            val raw = nativeGetPinLabelsJson(dataDir, mapId)
+            val arr = JSONArray(raw)
+            val out = ArrayList<PinLabelSummary>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                out.add(
+                    PinLabelSummary(
+                        labelId = o.optInt("label_id", 0),
+                        name = o.optString("name", "Pin"),
+                        category = o.optString("category", "other"),
+                        count = o.optInt("count", 0),
+                    ),
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
     fun queryNearbyPins(
         mapId: Int,
         worldX: Double,
@@ -274,6 +304,8 @@ object NativeCvBridge {
     external fun nativeGetColorTile(mapId: Int, zoom: Int, tx: Int, ty: Int): ByteArray?
 
     external fun nativeSyncMapPins(mapId: Int): String
+
+    external fun nativeGetPinLabelsJson(dataDir: String, mapId: Int): String
 
     external fun nativeQueryNearbyPins(
         mapId: Int,

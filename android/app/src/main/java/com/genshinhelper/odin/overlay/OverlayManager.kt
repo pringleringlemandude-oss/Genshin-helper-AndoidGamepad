@@ -81,7 +81,6 @@ class OverlayManager(private val context: Context) {
     // Live state
     private var overlaysVisible: Boolean = true
     private var guideBodyExpanded: Boolean = true
-    private var filterIndex: Int = 0
     private var latestPose: PoseResult? = null
     private var cachedMapId: Int = -1
     private var cachedMapMeta: MapMeta? = null
@@ -92,14 +91,6 @@ class OverlayManager(private val context: Context) {
     private var lastPinQueryMs: Long = 0L
     private var flashUntilMs: Long = 0L
     private var flashBanner: String? = null
-
-    private val filters = listOf(
-        "all" to "All",
-        "oculus" to "Oculi",
-        "chests" to "Chest",
-        "puzzles" to "Puz",
-        "waypoints" to "TP",
-    )
 
     private fun screenSize(): Pair<Int, Int> {
         val bounds = wm.maximumWindowMetrics.bounds
@@ -268,7 +259,7 @@ class OverlayManager(private val context: Context) {
         val nowMs = System.currentTimeMillis()
         if (pose.hasValidCoords && (nowMs - lastPinQueryMs) >= 450L) {
             lastPinQueryMs = nowMs
-            val filterKey = filters[filterIndex].first
+            val filterKey = PinFilterStore.activeRustFilter(context)
             val radius = ((smallMapView?.visibleWorldRadius() ?: 340.0) * 1.45).coerceIn(180.0, 900.0)
             ioExecutor.execute {
                 val pins = NativeCvBridge.queryNearbyPins(
@@ -296,6 +287,7 @@ class OverlayManager(private val context: Context) {
     }
 
     fun refreshAfterPinSync() {
+        filterButton?.text = PinFilterStore.activeShortLabel(context)
         lastPinQueryMs = 0L
         latestPose?.let { updatePose(it) }
     }
@@ -473,11 +465,19 @@ class OverlayManager(private val context: Context) {
             maxLines = 1
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
         }
-        val filterBtn = makeMiniBtn(filters[filterIndex].second) {
-            filterIndex = (filterIndex + 1) % filters.size
-            filterButton?.text = filters[filterIndex].second
+        val filterBtn = makeMiniBtn(PinFilterStore.activeShortLabel(context)) {
+            PinFilterStore.cycleNextMode(context)
+            filterButton?.text = PinFilterStore.activeShortLabel(context)
             lastPinQueryMs = 0L
             latestPose?.let { updatePose(it) }
+        }
+        filterBtn.setOnLongClickListener {
+            val intent = android.content.Intent(context, com.genshinhelper.odin.ui.PinPickerActivity::class.java).apply {
+                addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                putExtra(com.genshinhelper.odin.ui.PinPickerActivity.EXTRA_MAP_ID, latestPose?.mapId ?: 2)
+            }
+            context.startActivity(intent)
+            true
         }
         val zoomOutBtn = makeMiniBtn("-") { smallMapView?.zoomOut() }
         val zoomInBtn = makeMiniBtn("+") { smallMapView?.zoomIn() }

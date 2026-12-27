@@ -154,6 +154,11 @@ class ScreenCaptureService : Service() {
                 return START_NOT_STICKY
             }
 
+            ACTION_REFRESH_FILTER -> {
+                mainHandler.post { overlayManager?.refreshAfterPinSync() }
+                return START_NOT_STICKY
+            }
+
             ACTION_SAVE_SNAPSHOT -> {
                 saveLatestCropSnapshot()
                 return START_NOT_STICKY
@@ -715,6 +720,7 @@ class ScreenCaptureService : Service() {
         const val ACTION_TOGGLE_SMALL_MAP = "com.genshinhelper.odin.action.TOGGLE_SMALL_MAP"
         const val ACTION_TOGGLE_OVERLAYS = "com.genshinhelper.odin.action.TOGGLE_OVERLAYS"
         const val ACTION_CLOUD_PULL = "com.genshinhelper.odin.action.CLOUD_PULL"
+        const val ACTION_REFRESH_FILTER = "com.genshinhelper.odin.action.REFRESH_FILTER"
         const val ACTION_SAVE_SNAPSHOT = "com.genshinhelper.odin.action.SAVE_SNAPSHOT"
 
         const val EXTRA_RESULT_CODE = "extra_result_code"

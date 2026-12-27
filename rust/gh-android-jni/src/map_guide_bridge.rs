@@ -29,6 +29,14 @@ pub struct MapPinEntry {
 }
 
 #[derive(Debug, Clone, Serialize)]
+pub struct PinLabelSummaryDto {
+    pub label_id: i32,
+    pub name: String,
+    pub category: String,
+    pub count: usize,
+}
+
+#[derive(Debug, Clone, Serialize)]
 pub struct NearbyPinDto {
     pub id: String,
     pub label_id: i32,
@@ -248,6 +256,41 @@ impl MapGuideStore {
         Ok(count)
     }
 
+    pub fn list_pin_labels(&self, map_id: i32) -> Vec<PinLabelSummaryDto> {
+        let _ = self.ensure_map_pins_loaded_local(map_id);
+        let Ok(guard) = self.pins_by_map.lock() else {
+            return Vec::new();
+        };
+        let Some(pins) = guard.get(&map_id) else {
+            return Vec::new();
+        };
+
+        let mut by_label: HashMap<i32, (String, String, usize)> = HashMap::new();
+        for p in pins {
+            let entry = by_label
+                .entry(p.label_id)
+                .or_insert_with(|| (p.name.clone(), p.category.clone(), 0));
+            entry.2 += 1;
+        }
+
+        let mut out: Vec<PinLabelSummaryDto> = by_label
+            .into_iter()
+            .map(|(label_id, (name, category, count))| PinLabelSummaryDto {
+                label_id,
+                name,
+                category,
+                count,
+            })
+            .collect();
+
+        out.sort_by(|a, b| {
+            category_sort_rank(&a.category)
+                .cmp(&category_sort_rank(&b.category))
+                .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+        });
+        out
+    }
+
     pub fn query_nearby(
         &self,
         map_id: i32,
@@ -259,6 +302,13 @@ impl MapGuideStore {
     ) -> Vec<NearbyPinDto> {
         let _ = self.ensure_map_pins_loaded_local(map_id);
         let filter = category_filter.trim().to_ascii_lowercase();
+        let id_set: Option<std::collections::HashSet<i32>> = filter
+            .strip_prefix("ids:")
+            .map(|csv| {
+                csv.split(',')
+                    .filter_map(|tok| tok.trim().parse::<i32>().ok())
+                    .collect()
+            });
         let max_dist_sq = radius_world * radius_world;
 
         let Ok(guard) = self.pins_by_map.lock() else {
@@ -270,13 +320,18 @@ impl MapGuideStore {
 
         let mut nearby: Vec<NearbyPinDto> = pins
             .iter()
-            .filter(|p| match filter.as_str() {
-                "" | "all" => true,
-                "oculus" => p.category == "oculus",
-                "chests" => p.category == "chest",
-                "puzzles" => p.category == "puzzle",
-                "waypoints" | "tp" => p.is_waypoint || p.category == "waypoint",
-                other => p.category == other || p.name.to_ascii_lowercase().contains(other),
+            .filter(|p| {
+                if let Some(ref ids) = id_set {
+                    return ids.contains(&p.label_id);
+                }
+                match filter.as_str() {
+                    "" | "all" => true,
+                    "oculus" => p.category == "oculus",
+                    "chests" => p.category == "chest",
+                    "puzzles" => p.category == "puzzle",
+                    "waypoints" | "tp" => p.is_waypoint || p.category == "waypoint",
+                    other => p.category == other || p.name.to_ascii_lowercase().contains(other),
+                }
             })
             .filter_map(|p| {
                 let dx = p.x - world_x;
@@ -412,6 +467,51 @@ fn classify_category(name: &str, label_id: i32) -> String {
         return "waypoint".to_owned();
     }
     "other".to_owned()
+}
+
+fn category_sort_rank(cat: &str) -> u8 {
+    match cat {
+        "oculus" => 0,
+        "chest" => 1,
+        "puzzle" => 2,
+        "waypoint" => 3,
+        _ => 4,
+    }
+}
+
+pub fn list_pin_labels_from_disk(base_dir: &Path, map_id: i32) -> Vec<PinLabelSummaryDto> {
+    let cache_file = base_dir
+        .join("cache")
+        .join(format!("pins_map_{map_id}.json"));
+    let pins: Vec<MapPinEntry> = std::fs::read_to_string(&cache_file)
+        .ok()
+        .and_then(|s| serde_json::from_str(&s).ok())
+        .unwrap_or_default();
+
+    let mut by_label: HashMap<i32, (String, String, usize)> = HashMap::new();
+    for p in &pins {
+        let entry = by_label
+            .entry(p.label_id)
+            .or_insert_with(|| (p.name.clone(), p.category.clone(), 0));
+        entry.2 += 1;
+    }
+
+    let mut out: Vec<PinLabelSummaryDto> = by_label
+        .into_iter()
+        .map(|(label_id, (name, category, count))| PinLabelSummaryDto {
+            label_id,
+            name,
+            category,
+            count,
+        })
+        .collect();
+
+    out.sort_by(|a, b| {
+        category_sort_rank(&a.category)
+            .cmp(&category_sort_rank(&b.category))
+            .then_with(|| a.name.to_ascii_lowercase().cmp(&b.name.to_ascii_lowercase()))
+    });
+    out
 }
 
 pub fn has_cached_pins(base_dir: &Path, map_id: i32) -> bool {

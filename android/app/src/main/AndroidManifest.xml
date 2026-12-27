@@ -28,6 +28,11 @@
             android:exported="false"
             android:screenOrientation="sensorLandscape" />
 
+        <activity
+            android:name=".ui.PinPickerActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape" />
+
         <service
             android:name=".capture.ScreenCaptureService"
             android:enabled="true"
