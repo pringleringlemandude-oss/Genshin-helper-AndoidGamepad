@@ -1,0 +1,97 @@
+name: Android Odin 2 APK Build
+
+on:
+  push:
+    branches:
+      - "android-odin2-*"
+      - "main"
+    paths:
+      - "android/**"
+      - "rust/gh-android-jni/**"
+      - "rust/crates/gh-core/**"
+      - "rust/crates/gh-cv/**"
+      - "rust/crates/gh-net/**"
+      - ".github/workflows/android-build.yml"
+  pull_request:
+    branches:
+      - "android-odin2-*"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: android-odin2-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  build-odin2-apk:
+    name: Build arm64-v8a APK (API 33)
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 25 (for Gradle 9.3 + AGP 9.1)
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "25"
+
+      - name: Set up Android SDK (API 33 + NDK r27c)
+        uses: android-actions/setup-android@v3
+        with:
+          packages: "platforms;android-33 build-tools;36.0.0 ndk;27.2.12479018"
+
+      - name: Set up Rust toolchain (aarch64-linux-android)
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+
+      - name: Cache Rust build artifacts
+        uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: "rust/gh-android-jni -> target"
+          key: android-arm64-v8a
+
+      - name: Install prebuilt cargo-ndk
+        uses: taiki-e/install-action@cargo-ndk
+
+      - name: Build pure-Rust CV library (libgenshin_cv.so, rustls, arm64-v8a)
+        env:
+          ANDROID_NDK_HOME: ${{ env.ANDROID_HOME }}/ndk/27.2.12479018
+        run: |
+          cd rust/gh-android-jni
+          cargo ndk -t arm64-v8a -P 33 -o ../../android/app/src/main/jniLibs build --release
+          ls -lh ../../android/app/src/main/jniLibs/arm64-v8a/libgenshin_cv.so
+
+      - name: Verify zero OpenSSL / Windows dependencies in libgenshin_cv.so
+        run: |
+          READOBJ="${ANDROID_HOME}/ndk/27.2.12479018/toolchains/llvm/prebuilt/linux-x86_64/bin/llvm-readobj"
+          NEEDED="$("${READOBJ}" --needed-libs android/app/src/main/jniLibs/arm64-v8a/libgenshin_cv.so)"
+          echo "${NEEDED}"
+          if echo "${NEEDED}" | grep -Eqi "ssl|crypto|win32|vcruntime"; then
+            echo "Unexpected native dependency detected!"
+            exit 1
+          fi
+
+      - name: Set up Gradle cache
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-home-cache-cleanup: true
+
+      - name: Build Android 13 debug APK (arm64-v8a)
+        run: |
+          chmod +x android/gradlew
+          cd android
+          ./gradlew assembleDebug --no-daemon
+          ls -lh app/build/outputs/apk/debug/app-debug.apk
+
+      - name: Upload downloadable Odin 2 APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: GenshinHelper-Odin2-arm64-v8a-apk
+          path: android/app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+          if-no-files-found: error

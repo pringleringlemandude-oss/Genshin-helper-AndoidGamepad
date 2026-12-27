@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="back_button_service_desc">Listens ONLY for your chosen Odin 2 M1/M2 back buttons to mark pins or jump to the next pin while the overlay is active. Never reads game screen content or sends game inputs.</string>
+</resources>

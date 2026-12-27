@@ -1,0 +1,780 @@
+package com.genshinhelper.odin.ui
+
+import android.Manifest
+import android.app.Activity
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.graphics.Color
+import android.media.projection.MediaProjectionManager
+import android.net.Uri
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
+import android.provider.Settings
+import android.view.Gravity
+import android.view.KeyEvent
+import android.view.View
+import android.widget.Button
+import android.widget.CheckBox
+import android.widget.LinearLayout
+import android.widget.ScrollView
+import android.widget.TextView
+import android.widget.Toast
+import com.genshinhelper.odin.capture.CaptureState
+import com.genshinhelper.odin.capture.CropConfig
+import com.genshinhelper.odin.capture.ScreenCaptureService
+import com.genshinhelper.odin.cloud.HoYoLabCloudSync
+import com.genshinhelper.odin.cv.NativeCvBridge
+import com.genshinhelper.odin.input.HotkeyConfig
+import com.genshinhelper.odin.input.LearnTarget
+import com.genshinhelper.odin.input.OdinBackButtonService
+import com.genshinhelper.odin.overlay.CollectedPinsStore
+import kotlin.concurrent.thread
+
+/**
+ * Landscape control panel for AYN Odin 2 Pro (1920x1080) — v0.4.2:
+ * - On-device HoYoLAB map data + public pin sync (rustls)
+ * - Separate, drag-to-resize Small Map + Mini Guide overlays (with tight minimap safe zone)
+ * - Odin 2 Pro M1 (Left Back = Mark Done) & M2 (Right Back = Next Pin) hotkey learner
+ */
+class MainActivity : Activity() {
+
+    private lateinit var statusText: TextView
+    private lateinit var mapDataText: TextView
+    private lateinit var pinDataText: TextView
+    private lateinit var cloudStatusText: TextView
+    private lateinit var hotkeyStatusText: TextView
+    private lateinit var coordsText: TextView
+    private lateinit var telemetryText: TextView
+    private lateinit var cropSummaryText: TextView
+    private lateinit var previewView: CropPreviewView
+    private lateinit var startStopButton: Button
+    private lateinit var downloadMapButton: Button
+    private lateinit var syncPinsButton: Button
+    private lateinit var cloudLoginButton: Button
+    private lateinit var cloudSyncNowButton: Button
+    private lateinit var cloudSignOutButton: Button
+    private lateinit var clearDoneButton: Button
+    private lateinit var bindM1Button: Button
+    private lateinit var bindM2Button: Button
+    private lateinit var enableAccessibilityButton: Button
+    private lateinit var smallMapCheck: CheckBox
+    private lateinit var miniGuideCheck: CheckBox
+    private lateinit var debugCropCheck: CheckBox
+    private lateinit var xValueText: TextView
+    private lateinit var yValueText: TextView
+    private lateinit var sizeValueText: TextView
+    private lateinit var fpsValueText: TextView
+
+    private lateinit var collectedStore: CollectedPinsStore
+    private var config: CropConfig = CropConfig()
+    private val uiHandler = Handler(Looper.getMainLooper())
+
+    private val stateListener: () -> Unit = {
+        runOnUiThread { refreshUi() }
+    }
+
+    private val syncProgressPoller = object : Runnable {
+        override fun run() {
+            if (!CaptureState.isSyncingData.get()) return
+            if (NativeCvBridge.isLoaded) {
+                CaptureState.syncStatusText.set(NativeCvBridge.nativeSyncProgress())
+                refreshUi()
+            }
+            uiHandler.postDelayed(this, 500L)
+        }
+    }
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+
+        collectedStore = CollectedPinsStore(this)
+        HotkeyConfig.load(this)
+        config = CropConfig.load(this)
+        CaptureState.config.set(config)
+
+        HotkeyConfig.onLearnCompleted = { target, binding ->
+            runOnUiThread {
+                val label = if (target == LearnTarget.MARK_DONE_M1) "M1 (Mark Done)" else "M2 (Next Pin)"
+                Toast.makeText(this, "Bound $label -> ${binding.formatLabel()}", Toast.LENGTH_SHORT).show()
+                refreshUi()
+            }
+        }
+
+        setContentView(buildLayout())
+        requestNotificationPermissionIfNeeded()
+        checkLocalDataAsync()
+        refreshUi()
+    }
+
+    override fun onResume() {
+        super.onResume()
+        CaptureState.addListener(stateListener)
+        checkLocalDataAsync()
+        refreshUi()
+    }
+
+    override fun onPause() {
+        CaptureState.removeListener(stateListener)
+        uiHandler.removeCallbacks(syncProgressPoller)
+        HotkeyConfig.learningTarget.set(LearnTarget.NONE)
+        super.onPause()
+    }
+
+    override fun onDestroy() {
+        HotkeyConfig.onLearnCompleted = null
+        super.onDestroy()
+    }
+
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        if (HotkeyConfig.learningTarget.get() != LearnTarget.NONE) {
+            if (HotkeyConfig.tryCaptureForLearning(this, event)) {
+                return true
+            }
+        }
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun appDataBaseDir(): String = (getExternalFilesDir(null) ?: filesDir).absolutePath
+
+    private fun checkLocalDataAsync() {
+        if (!NativeCvBridge.isLoaded || CaptureState.isSyncingData.get()) return
+        val dir = appDataBaseDir()
+        thread(name = "CheckMapData") {
+            val ready = NativeCvBridge.nativeHasMapData(dir)
+            val pinsCached = NativeCvBridge.nativeHasCachedPins(dir, 2)
+            CaptureState.mapDataReady.set(ready)
+            CaptureState.pinsSynced.set(pinsCached)
+            CaptureState.syncStatusText.set(
+                if (ready) "Map data READY on device" else "Map data NOT downloaded — tap 'Download Map Data'",
+            )
+            if (pinsCached && !CaptureState.isSyncingPins.get()) {
+                CaptureState.pinSyncStatusText.set("HoYoLAB Teyvat pins cached locally")
+            }
+            runOnUiThread { refreshUi() }
+        }
+    }
+
+    private fun startMapDataDownload() {
+        if (!NativeCvBridge.isLoaded) return
+        if (!CaptureState.isSyncingData.compareAndSet(false, true)) return
+
+        val dir = appDataBaseDir()
+        CaptureState.syncStatusText.set("Connecting to HoYoLAB public map API...")
+        refreshUi()
+        uiHandler.post(syncProgressPoller)
+
+        thread(name = "HoYoLABMapSync") {
+            val result = try {
+                NativeCvBridge.nativeSyncMapData(dir)
+            } catch (t: Throwable) {
+                "ERR: ${t.message}"
+            }
+            val ready = NativeCvBridge.nativeHasMapData(dir)
+            CaptureState.mapDataReady.set(ready)
+            CaptureState.isSyncingData.set(false)
+            CaptureState.syncStatusText.set(
+                if (result == "OK" && ready) "Map data downloaded & verified!" else "Download error: $result",
+            )
+            runOnUiThread {
+                uiHandler.removeCallbacks(syncProgressPoller)
+                refreshUi()
+                if (ready && CaptureState.isRunning.get()) {
+                    startService(
+                        Intent(this, ScreenCaptureService::class.java)
+                            .setAction(ScreenCaptureService.ACTION_INIT_TRACKER),
+                    )
+                }
+            }
+        }
+    }
+
+    private fun buildLayout(): View {
+        val root = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setBackgroundColor(Color.rgb(15, 18, 26))
+            setPadding(24, 14, 24, 14)
+        }
+
+        val leftScroll = ScrollView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 1.25f)
+        }
+        val leftCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setPadding(0, 0, 20, 0)
+        }
+
+        val title = TextView(this).apply {
+            text = "Genshin Helper — Odin 2 Pro (v0.5.0)"
+            textSize = 18f
+            setTextColor(Color.rgb(245, 224, 175))
+        }
+        leftCol.addView(title)
+
+        val rustStatus = TextView(this).apply {
+            text = "Rust CV: ${NativeCvBridge.statusSummary()}"
+            textSize = 11f
+            setTextColor(
+                if (NativeCvBridge.isLoaded) Color.rgb(120, 235, 160) else Color.rgb(255, 120, 120),
+            )
+            setPadding(0, 2, 0, 2)
+        }
+        leftCol.addView(rustStatus)
+
+        mapDataText = TextView(this).apply {
+            textSize = 11.5f
+            setPadding(0, 2, 0, 1)
+        }
+        leftCol.addView(mapDataText)
+
+        pinDataText = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.rgb(165, 215, 250))
+            setPadding(0, 0, 0, 4)
+        }
+        leftCol.addView(pinDataText)
+
+        statusText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.rgb(200, 220, 245))
+            setPadding(0, 0, 0, 6)
+        }
+        leftCol.addView(statusText)
+
+        // Primary action row
+        val actionRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        startStopButton = makeButton("Start Overlay") {
+            if (CaptureState.isRunning.get()) {
+                startService(Intent(this, ScreenCaptureService::class.java).setAction(ScreenCaptureService.ACTION_STOP))
+            } else {
+                if (!Settings.canDrawOverlays(this)) {
+                    requestOverlayPermission()
+                }
+                requestScreenCapture()
+            }
+        }
+        downloadMapButton = makeButton("Download Map Data") {
+            startMapDataDownload()
+        }
+        syncPinsButton = makeButton("Sync Pins") {
+            if (!CaptureState.isRunning.get()) {
+                Toast.makeText(this, "Tap 'Start Overlay' first — pins also auto-sync on start!", Toast.LENGTH_LONG).show()
+            } else {
+                startService(Intent(this, ScreenCaptureService::class.java).setAction(ScreenCaptureService.ACTION_SYNC_PINS))
+            }
+        }
+        actionRow.addView(startStopButton)
+        actionRow.addView(downloadMapButton)
+        actionRow.addView(syncPinsButton)
+        leftCol.addView(actionRow)
+
+        // Overlay toggles
+        val toggleRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 6, 0, 2)
+        }
+        smallMapCheck = CheckBox(this).apply {
+            text = "Small Map"
+            textSize = 11.5f
+            setTextColor(Color.rgb(225, 232, 245))
+            isChecked = config.showSmallMap
+            setOnCheckedChangeListener { _, checked ->
+                updateConfig(config.copy(showSmallMap = checked))
+                notifyOverlayConfigChanged()
+            }
+        }
+        miniGuideCheck = CheckBox(this).apply {
+            text = "Mini Guide"
+            textSize = 11.5f
+            setTextColor(Color.rgb(225, 232, 245))
+            isChecked = config.showMiniGuide
+            setPadding(12, 0, 0, 0)
+            setOnCheckedChangeListener { _, checked ->
+                updateConfig(config.copy(showMiniGuide = checked))
+                notifyOverlayConfigChanged()
+            }
+        }
+        debugCropCheck = CheckBox(this).apply {
+            text = "Debug Crop"
+            textSize = 11.5f
+            setTextColor(Color.rgb(175, 190, 210))
+            isChecked = config.showDebugCropOverlay
+            setPadding(12, 0, 0, 0)
+            setOnCheckedChangeListener { _, checked ->
+                updateConfig(config.copy(showDebugCropOverlay = checked))
+                notifyOverlayConfigChanged()
+            }
+        }
+        toggleRow.addView(smallMapCheck)
+        toggleRow.addView(miniGuideCheck)
+        toggleRow.addView(debugCropCheck)
+        leftCol.addView(toggleRow)
+
+        // HoYoLAB Cloud Sync card (two-way PC <-> Odin 2 pin sync)
+        val cloudBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(22, 32, 46))
+            setPadding(10, 8, 10, 8)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                setMargins(0, 4, 0, 6)
+            }
+        }
+        cloudStatusText = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(Color.rgb(252, 211, 77))
+            setPadding(0, 0, 0, 4)
+        }
+        cloudBox.addView(cloudStatusText)
+
+        val cloudRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        cloudLoginButton = makeButton("Sign in to HoYoLAB") {
+            startActivityForResult(Intent(this, HoYoLabLoginActivity::class.java), REQ_HOYOLAB_LOGIN)
+        }
+        cloudSyncNowButton = makeButton("Sync Cloud Now") {
+            syncHoYoLabCloudNow()
+        }
+        cloudSignOutButton = makeButton("Sign Out") {
+            HoYoLabCloudSync.signOut(this)
+            Toast.makeText(this, "Signed out of HoYoLAB Cloud", Toast.LENGTH_SHORT).show()
+            refreshUi()
+        }
+        cloudRow.addView(cloudLoginButton)
+        cloudRow.addView(cloudSyncNowButton)
+        cloudRow.addView(cloudSignOutButton)
+        cloudBox.addView(cloudRow)
+        leftCol.addView(cloudBox)
+
+        // Odin 2 Pro M1/M2 Back Buttons card
+        val hotkeyBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(24, 30, 44))
+            setPadding(10, 8, 10, 8)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                setMargins(0, 4, 0, 6)
+            }
+        }
+        hotkeyStatusText = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(Color.rgb(252, 211, 77))
+            setPadding(0, 0, 0, 4)
+        }
+        hotkeyBox.addView(hotkeyStatusText)
+
+        val hkRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        bindM1Button = makeButton("Bind M1 (Mark)") {
+            HotkeyConfig.learningTarget.set(LearnTarget.MARK_DONE_M1)
+            refreshUi()
+            Toast.makeText(this, "Press your Left Back Button (M1) now...", Toast.LENGTH_SHORT).show()
+        }
+        bindM2Button = makeButton("Bind M2 (Next)") {
+            HotkeyConfig.learningTarget.set(LearnTarget.NEXT_PIN_M2)
+            refreshUi()
+            Toast.makeText(this, "Press your Right Back Button (M2) now...", Toast.LENGTH_SHORT).show()
+        }
+        enableAccessibilityButton = makeButton("Enable Key Service") {
+            startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
+            Toast.makeText(
+                this,
+                "Enable 'Genshin Helper M1/M2 Back Buttons' under Downloaded Apps",
+                Toast.LENGTH_LONG,
+            ).show()
+        }
+        hkRow.addView(bindM1Button)
+        hkRow.addView(bindM2Button)
+        hkRow.addView(enableAccessibilityButton)
+        hotkeyBox.addView(hkRow)
+
+        val hkTip = TextView(this).apply {
+            text = "Tip: In Odin Settings -> Back Buttons, assign M1/M2 to unused keys (e.g. F1/F2 or custom keys) so Genshin ignores them."
+            textSize = 10f
+            setTextColor(Color.rgb(160, 175, 200))
+            setPadding(0, 4, 0, 0)
+        }
+        hotkeyBox.addView(hkTip)
+        leftCol.addView(hotkeyBox)
+
+        // Live coordinate box
+        coordsText = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(Color.rgb(145, 255, 175))
+            setBackgroundColor(Color.rgb(22, 30, 42))
+            setPadding(10, 6, 10, 6)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                setMargins(0, 2, 0, 6)
+            }
+        }
+        leftCol.addView(coordsText)
+
+        // Calibration rows
+        val (xRow, xVal) = buildStepperRow("Crop X (px)", -5, -1, 1, 5) { delta ->
+            updateConfig(config.copy(cropX = config.cropX + delta))
+        }
+        xValueText = xVal
+        leftCol.addView(xRow)
+
+        val (yRow, yVal) = buildStepperRow("Crop Y (px)", -5, -1, 1, 5) { delta ->
+            updateConfig(config.copy(cropY = config.cropY + delta))
+        }
+        yValueText = yVal
+        leftCol.addView(yRow)
+
+        val (sRow, sVal) = buildStepperRow("Crop Size (px)", -10, -2, 2, 10) { delta ->
+            updateConfig(config.copy(cropSize = config.cropSize + delta))
+        }
+        sizeValueText = sVal
+        leftCol.addView(sRow)
+
+        val (fRow, fVal) = buildStepperRow("Capture FPS", -5, -1, 1, 5) { delta ->
+            updateConfig(config.copy(targetFps = config.targetFps + delta))
+        }
+        fpsValueText = fVal
+        leftCol.addView(fRow)
+
+        val footerRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 6, 0, 0)
+        }
+        val resetBtn = makeButton("Reset Odin 2 (75,20,270)") {
+            updateConfig(CropConfig())
+            notifyOverlayConfigChanged()
+        }
+        clearDoneButton = makeButton("Clear Collected (0)") {
+            collectedStore.clearAll()
+            if (CaptureState.isRunning.get()) {
+                startService(
+                    Intent(this, ScreenCaptureService::class.java)
+                        .setAction(ScreenCaptureService.ACTION_CLEAR_COLLECTED),
+                )
+            }
+            refreshUi()
+        }
+        footerRow.addView(resetBtn)
+        footerRow.addView(clearDoneButton)
+        leftCol.addView(footerRow)
+
+        leftScroll.addView(leftCol)
+        root.addView(leftScroll)
+
+        // Right side: Live minimap crop preview + telemetry
+        val rightCol = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.CENTER_HORIZONTAL
+            layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.MATCH_PARENT, 0.75f)
+            setBackgroundColor(Color.rgb(22, 27, 38))
+            setPadding(12, 10, 12, 10)
+        }
+
+        cropSummaryText = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.rgb(130, 235, 255))
+            gravity = Gravity.CENTER
+            setPadding(0, 0, 0, 6)
+        }
+        rightCol.addView(cropSummaryText)
+
+        previewView = CropPreviewView(this).apply {
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                0,
+                1f,
+            )
+        }
+        rightCol.addView(previewView)
+
+        telemetryText = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.rgb(190, 205, 225))
+            gravity = Gravity.CENTER
+            setPadding(0, 6, 0, 0)
+        }
+        rightCol.addView(telemetryText)
+
+        root.addView(rightCol)
+        return root
+    }
+
+    private fun syncHoYoLabCloudNow() {
+        if (!HoYoLabCloudSync.isSignedIn(this)) {
+            Toast.makeText(this, "Tap 'Sign in to HoYoLAB' first", Toast.LENGTH_SHORT).show()
+            return
+        }
+        cloudSyncNowButton.isEnabled = false
+        cloudStatusText.text = "HoYoLAB Cloud: Pulling your marked pins from PC/cloud..."
+        thread(name = "ManualHoYoLabPull") {
+            val pull = HoYoLabCloudSync.pullMarkedPins(this, listOf(2))
+            if (pull.ok) {
+                collectedStore.reloadFromDisk()
+                collectedStore.replaceAll(pull.markedPinIds)
+                if (CaptureState.isRunning.get()) {
+                    startService(
+                        Intent(this, ScreenCaptureService::class.java)
+                            .setAction(ScreenCaptureService.ACTION_CLOUD_PULL),
+                    )
+                }
+            }
+            runOnUiThread {
+                cloudSyncNowButton.isEnabled = true
+                Toast.makeText(
+                    this,
+                    if (pull.ok) pull.message else "Cloud sync failed: ${pull.message}",
+                    Toast.LENGTH_LONG,
+                ).show()
+                refreshUi()
+            }
+        }
+    }
+
+    private fun notifyOverlayConfigChanged() {
+        if (CaptureState.isRunning.get()) {
+            startService(
+                Intent(this, ScreenCaptureService::class.java)
+                    .setAction(ScreenCaptureService.ACTION_UPDATE_OVERLAY),
+            )
+        }
+    }
+
+    private fun buildStepperRow(
+        label: String,
+        bigMinus: Int,
+        smallMinus: Int,
+        smallPlus: Int,
+        bigPlus: Int,
+        onDelta: (Int) -> Unit,
+    ): Pair<LinearLayout, TextView> {
+        val row = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+            setPadding(0, 2, 0, 2)
+        }
+        val labelView = TextView(this).apply {
+            text = label
+            textSize = 11f
+            setTextColor(Color.rgb(215, 222, 235))
+            layoutParams = LinearLayout.LayoutParams(115, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        val valueView = TextView(this).apply {
+            textSize = 12f
+            setTextColor(Color.rgb(252, 211, 77))
+            gravity = Gravity.CENTER
+            layoutParams = LinearLayout.LayoutParams(52, LinearLayout.LayoutParams.WRAP_CONTENT)
+        }
+        row.addView(labelView)
+        row.addView(makeSmallButton(bigMinus.toString()) { onDelta(bigMinus) })
+        row.addView(makeSmallButton(smallMinus.toString()) { onDelta(smallMinus) })
+        row.addView(valueView)
+        row.addView(makeSmallButton("+$smallPlus") { onDelta(smallPlus) })
+        row.addView(makeSmallButton("+$bigPlus") { onDelta(bigPlus) })
+        return row to valueView
+    }
+
+    private fun makeButton(label: String, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 11f
+            isAllCaps = false
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                setMargins(0, 0, 8, 0)
+            }
+        }
+    }
+
+    private fun makeSmallButton(label: String, onClick: () -> Unit): Button {
+        return Button(this).apply {
+            text = label
+            textSize = 10.5f
+            isAllCaps = false
+            minimumWidth = 0
+            minWidth = 50
+            setPadding(7, 2, 7, 2)
+            setOnClickListener { onClick() }
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                setMargins(3, 0, 3, 0)
+            }
+        }
+    }
+
+    private fun updateConfig(next: CropConfig) {
+        val stats = CaptureState.stats.get()
+        val w = if (stats.captureWidth > 0) stats.captureWidth else 1920
+        val h = if (stats.captureHeight > 0) stats.captureHeight else 1080
+        config = next.clamped(w, h)
+        CropConfig.save(this, config)
+        CaptureState.config.set(config)
+        refreshUi()
+    }
+
+    private fun refreshUi() {
+        val running = CaptureState.isRunning.get()
+        val syncing = CaptureState.isSyncingData.get()
+        val dataReady = CaptureState.mapDataReady.get()
+        val stats = CaptureState.stats.get()
+        val pose = CaptureState.latestPose.get()
+
+        downloadMapButton.isEnabled = !syncing
+        downloadMapButton.text = when {
+            syncing -> "Downloading..."
+            dataReady -> "Refresh Map"
+            else -> "Download Map Data"
+        }
+
+        syncPinsButton.isEnabled = running && !CaptureState.isSyncingPins.get()
+        syncPinsButton.text = if (CaptureState.isSyncingPins.get()) "Syncing Pins..." else "Sync Pins"
+
+        mapDataText.text = "Map Data: ${CaptureState.syncStatusText.get()}"
+        mapDataText.setTextColor(
+            when {
+                syncing -> Color.rgb(130, 220, 255)
+                dataReady -> Color.rgb(120, 235, 160)
+                else -> Color.rgb(252, 211, 77)
+            },
+        )
+        pinDataText.text = "Pins: ${CaptureState.pinSyncStatusText.get()}"
+
+        // HoYoLAB Cloud Sync status
+        val signedIn = HoYoLabCloudSync.isSignedIn(this)
+        cloudStatusText.text = if (signedIn) {
+            "HoYoLAB Cloud (ON): ${HoYoLabCloudSync.lastSyncText(this)}"
+        } else {
+            "HoYoLAB Cloud (OFF): Local marks only — sign in to sync with PC"
+        }
+        cloudStatusText.setTextColor(
+            if (signedIn) Color.rgb(120, 235, 160) else Color.rgb(252, 211, 77),
+        )
+        cloudLoginButton.text = if (signedIn) "Re-Sign HoYoLAB" else "Sign in to HoYoLAB"
+        cloudSyncNowButton.isEnabled = signedIn
+        cloudSignOutButton.isEnabled = signedIn
+
+        // Back button hotkey status
+        val svcEnabled = OdinBackButtonService.isEnabledInSettings(this)
+        val learning = HotkeyConfig.learningTarget.get()
+        val m1Label = HotkeyConfig.m1MarkDone.get().formatLabel()
+        val m2Label = HotkeyConfig.m2NextPin.get().formatLabel()
+        hotkeyStatusText.text = when (learning) {
+            LearnTarget.MARK_DONE_M1 -> "LISTENING: Press Left Back Button (M1) now..."
+            LearnTarget.NEXT_PIN_M2 -> "LISTENING: Press Right Back Button (M2) now..."
+            LearnTarget.NONE ->
+                "Back Buttons (${if (svcEnabled) "ACTIVE" else "OFF"}): M1[Mark]=$m1Label | M2[Next]=$m2Label"
+        }
+        hotkeyStatusText.setTextColor(
+            when {
+                learning != LearnTarget.NONE -> Color.rgb(130, 235, 255)
+                svcEnabled -> Color.rgb(120, 235, 160)
+                else -> Color.rgb(252, 211, 77)
+            },
+        )
+        bindM1Button.text = if (learning == LearnTarget.MARK_DONE_M1) "Press M1..." else "Bind M1 (Mark)"
+        bindM2Button.text = if (learning == LearnTarget.NEXT_PIN_M2) "Press M2..." else "Bind M2 (Next)"
+        enableAccessibilityButton.text = if (svcEnabled) "Key Service: ON" else "Enable Key Service"
+
+        startStopButton.text = if (running) "Stop Overlay" else "Start Overlay"
+        statusText.text = when {
+            running && CaptureState.trackerReady.get() ->
+                "Overlay: ACTIVE — drag headers to move, drag ⤡ corners to resize!"
+            running ->
+                "Overlay: RUNNING (download map data to enable CV tracking)"
+            else ->
+                "Overlay: STOPPED (tap 'Start Overlay', then switch to Genshin Impact)"
+        }
+
+        coordsText.text = pose?.formatCompact()
+            ?: "Live Coords: Waiting for Genshin minimap..."
+
+        collectedStore.reloadFromDisk()
+        clearDoneButton.text = "Clear Collected (${collectedStore.count()})"
+
+        xValueText.text = config.cropX.toString()
+        yValueText.text = config.cropY.toString()
+        sizeValueText.text = config.cropSize.toString()
+        fpsValueText.text = config.targetFps.toString()
+
+        cropSummaryText.text = "Crop: (${config.cropX}, ${config.cropY}) ${config.cropSize}x${config.cropSize} px"
+        telemetryText.text = if (running) {
+            String.format(
+                "%dx%d | %.1f FPS | Crop %.2f ms | Frames %d",
+                stats.captureWidth,
+                stats.captureHeight,
+                stats.actualFps,
+                stats.lastCropMs,
+                stats.frameCount,
+            )
+        } else {
+            "Odin 2 Pro 1080p calibrated: (75, 20) 270x270 @ 10 FPS"
+        }
+
+        previewView.updateBitmap(CaptureState.latestCropBitmap.get(), guides = true)
+    }
+
+    private fun requestNotificationPermissionIfNeeded() {
+        if (checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) != PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(arrayOf(Manifest.permission.POST_NOTIFICATIONS), REQ_NOTIFICATIONS)
+        }
+    }
+
+    private fun requestOverlayPermission() {
+        val intent = Intent(
+            Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
+            Uri.parse("package:$packageName"),
+        )
+        startActivity(intent)
+        Toast.makeText(
+            this,
+            "Enable 'Display over other apps' for Genshin Helper (Odin 2)",
+            Toast.LENGTH_LONG,
+        ).show()
+    }
+
+    private fun requestScreenCapture() {
+        val mpm = getSystemService(MediaProjectionManager::class.java)
+        startActivityForResult(mpm.createScreenCaptureIntent(), REQ_MEDIA_PROJECTION)
+    }
+
+    @Deprecated("Using framework Activity result API to avoid AndroidX overhead")
+    override fun onActivityResult(requestCode: Int, resultCode: Int, data: Intent?) {
+        super.onActivityResult(requestCode, resultCode, data)
+        if (requestCode == REQ_MEDIA_PROJECTION) {
+            if (resultCode == RESULT_OK && data != null) {
+                val intent = ScreenCaptureService.createStartIntent(this, resultCode, data)
+                startForegroundService(intent)
+            } else {
+                Toast.makeText(this, "Screen capture permission was canceled", Toast.LENGTH_SHORT).show()
+            }
+        } else if (requestCode == REQ_HOYOLAB_LOGIN && resultCode == RESULT_OK) {
+            collectedStore.reloadFromDisk()
+            if (CaptureState.isRunning.get()) {
+                startService(
+                    Intent(this, ScreenCaptureService::class.java)
+                        .setAction(ScreenCaptureService.ACTION_CLOUD_PULL),
+                )
+            }
+            refreshUi()
+        }
+    }
+
+    companion object {
+        private const val REQ_MEDIA_PROJECTION = 1001
+        private const val REQ_NOTIFICATIONS = 1002
+        private const val REQ_HOYOLAB_LOGIN = 1003
+    }
+}
