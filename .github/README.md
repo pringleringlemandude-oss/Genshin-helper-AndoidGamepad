@@ -1,6 +1,6 @@
 # Genshin Helper — Android Fork (AYN Odin 2 Pro)
 
-[![Android Odin 2 APK Build](https://github.com/pringleringlemandude-oss/Genshin-helper-test/actions/workflows/android-build.yml/badge.svg?branch=android-odin2-v1)](https://github.com/pringleringlemandude-oss/Genshin-helper-test/actions/workflows/android-build.yml)
+[![Android Odin 2 APK Build](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/actions/workflows/android-build.yml/badge.svg?branch=android-odin2-v1)](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/actions/workflows/android-build.yml)
 
 A minimal, strictly passive **Android 13 (`arm64-v8a`)** fork of [`tuanminh26596/Genshin-helper`](https://github.com/tuanminh26596/Genshin-helper) (MIT License) tailored for the **AYN Odin 2 Pro** (`1920×1080` landscape, Snapdragon 8 Gen 2, native controller mode).
 
@@ -10,7 +10,7 @@ A minimal, strictly passive **Android 13 (`arm64-v8a`)** fork of [`tuanminh26596
 
 ## Download Latest Cloud-Built APK
 
-1. Open the [**Actions → Android Odin 2 APK Build**](https://github.com/pringleringlemandude-oss/Genshin-helper-test/actions/workflows/android-build.yml) tab.
+1. Open the [**Actions → Android Odin 2 APK Build**](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/actions/workflows/android-build.yml) tab.
 2. Click the latest green run on `android-odin2-v1`.
 3. Scroll down to **Artifacts** and download **`GenshinHelper-Odin2-arm64-v8a-apk`**.
 4. Unzip to get `app-debug.apk` and install it on your AYN Odin 2 Pro (via Files app or `adb install -r app-debug.apk`).
