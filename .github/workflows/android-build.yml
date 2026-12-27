@@ -39,10 +39,13 @@ jobs:
           distribution: temurin
           java-version: "25"
 
-      - name: Set up Android SDK (API 33 + NDK r27c)
+      - name: Set up Android SDK
         uses: android-actions/setup-android@v3
-        with:
-          packages: "platforms;android-33 build-tools;36.0.0 ndk;27.2.12479018"
+
+      - name: Install Android 13 SDK (API 33), Build Tools 36, and NDK r27c
+        run: |
+          yes | sdkmanager --licenses >/dev/null || true
+          sdkmanager "platforms;android-33" "build-tools;36.0.0" "ndk;27.2.12479018"
 
       - name: Set up Rust toolchain (aarch64-linux-android)
         uses: dtolnay/rust-toolchain@stable
@@ -55,8 +58,16 @@ jobs:
           workspaces: "rust/gh-android-jni -> target"
           key: android-arm64-v8a
 
-      - name: Install prebuilt cargo-ndk
-        uses: taiki-e/install-action@cargo-ndk
+      - name: Cache cargo-ndk binary
+        id: cache-cargo-ndk
+        uses: actions/cache@v4
+        with:
+          path: ~/.cargo/bin/cargo-ndk
+          key: cargo-ndk-v4.1.2-${{ runner.os }}
+
+      - name: Install cargo-ndk (when not cached)
+        if: steps.cache-cargo-ndk.outputs.cache-hit != 'true'
+        run: cargo install cargo-ndk --version 4.1.2 --locked
 
       - name: Build pure-Rust CV library (libgenshin_cv.so, rustls, arm64-v8a)
         env:
