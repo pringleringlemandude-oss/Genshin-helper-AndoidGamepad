@@ -63,6 +63,7 @@ class MainActivity : Activity() {
     private lateinit var upstreamChordsCheck: CheckBox
     private lateinit var smallMapCheck: CheckBox
     private lateinit var miniGuideCheck: CheckBox
+    private lateinit var autoHideCheck: CheckBox
     private lateinit var debugCropCheck: CheckBox
     private lateinit var xValueText: TextView
     private lateinit var yValueText: TextView
@@ -208,7 +209,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "Genshin Helper — Odin 2 Pro (v0.5.3)"
+            text = "Genshin Helper — Odin 2 Pro (v0.5.4)"
             textSize = 18f
             setTextColor(Color.rgb(245, 224, 175))
         }
@@ -306,6 +307,17 @@ class MainActivity : Activity() {
                 notifyOverlayConfigChanged()
             }
         }
+        autoHideCheck = CheckBox(this).apply {
+            text = "Auto-Hide Cutscenes"
+            textSize = 11.5f
+            setTextColor(Color.rgb(225, 232, 245))
+            isChecked = config.autoHideInCutscenes
+            setPadding(12, 0, 0, 0)
+            setOnCheckedChangeListener { _, checked ->
+                updateConfig(config.copy(autoHideInCutscenes = checked))
+                notifyOverlayConfigChanged()
+            }
+        }
         debugCropCheck = CheckBox(this).apply {
             text = "Debug Crop"
             textSize = 11.5f
@@ -319,6 +331,7 @@ class MainActivity : Activity() {
         }
         toggleRow.addView(smallMapCheck)
         toggleRow.addView(miniGuideCheck)
+        toggleRow.addView(autoHideCheck)
         toggleRow.addView(debugCropCheck)
         leftCol.addView(toggleRow)
 

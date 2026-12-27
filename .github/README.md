@@ -25,7 +25,7 @@ A minimal, strictly passive **Android 13 (`arm64-v8a`)** fork of [`tuanminh26596
 - **Two Separate, Resizable Floating Overlays (`FLAG_NOT_FOCUSABLE`):**
   - **Small Map:** Hardware-accelerated native Android `Canvas` radar with HD terrain tiles, live player arrow + camera FOV cone, category filter (`All / Oculi / Chest / Puzzles / TP`), zoom `-`/`+`, and tap-to-select pins.
   - **Mini Guide:** Collapsible card showing target pin name, distance/compass bearing, HoYoLAB notes & reference screenshot, `✓ Done`, and `Next ›`.
-  - **Drag & Resize Anywhere Safely:** Drag either header to position independently, drag the `⤡` corner to resize, and tap the right-edge `● HIDE / MAP` pill to toggle visibility. Both windows are strictly clamped outside the top-left minimap crop box to prevent self-capture.
+  - **Drag & Resize Anywhere Safely:** Drag either header to position independently, drag the `⤡` corner to resize, and tap the right-edge `● HIDE / MAP` pill to toggle visibility. Both windows are strictly clamped outside the top-left minimap crop box to prevent self-capture, and **auto-hide during cutscenes, dialogue, menus, full-screen map, and loading screens** (matching upstream's 3-frame minimap gate).
 - **Gamepad Hotkeys — Both Odin 2 Paddles & Upstream Controller Chords:** Passive key-only Android Accessibility Service (`canRetrieveWindowContent="false"`, `canPerformGestures="false"`):
   - **AYN Odin 2 Pro Back Paddles:** `M1` (`BUTTON_C`) = Mark Done, `M2` (`BUTTON_Z`) = Next Pin (zero gameplay overlap).
   - **Upstream `gh-core::gamepad` Chords (works on any Xbox / PlayStation / GameSir / Backbone controller):**

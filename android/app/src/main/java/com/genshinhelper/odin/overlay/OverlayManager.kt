@@ -80,6 +80,9 @@ class OverlayManager(private val context: Context) {
 
     // Live state
     private var overlaysVisible: Boolean = true
+    private var autoHiddenForCutscene: Boolean = false
+    private var manualOverrideAutoHide: Boolean = false
+    private var gateRejectStreak: Int = 0
     private var guideBodyExpanded: Boolean = true
     private var latestPose: PoseResult? = null
     private var cachedMapId: Int = -1
@@ -115,9 +118,19 @@ class OverlayManager(private val context: Context) {
         if (cfg.showMiniGuide && guideRoot == null) attachMiniGuideWindow()
         if (!cfg.showMiniGuide && guideRoot != null) detachMiniGuideWindow()
 
-        mapRoot?.visibility = if (overlaysVisible && cfg.showSmallMap) View.VISIBLE else View.GONE
-        guideRoot?.visibility = if (overlaysVisible && cfg.showMiniGuide) View.VISIBLE else View.GONE
+        if (!cfg.autoHideInCutscenes) {
+            autoHiddenForCutscene = false
+            gateRejectStreak = 0
+        }
+        applyWindowVisibilities()
         updateHandleLabel()
+    }
+
+    private fun applyWindowVisibilities() {
+        val cfg = CaptureState.config.get()
+        val effectiveVisible = overlaysVisible && (!autoHiddenForCutscene || manualOverrideAutoHide)
+        mapRoot?.visibility = if (effectiveVisible && cfg.showSmallMap) View.VISIBLE else View.GONE
+        guideRoot?.visibility = if (effectiveVisible && cfg.showMiniGuide) View.VISIBLE else View.GONE
     }
 
     /** Triggered by Odin 2 Left Back Button (M1) or upstream chord `R3 + X`. */
@@ -160,10 +173,14 @@ class OverlayManager(private val context: Context) {
 
     /** Triggered by upstream chord `L3 + LB`. Toggles both overlays on/off. */
     fun toggleOverlaysFromHotkey() {
-        overlaysVisible = !overlaysVisible
-        val cfg = CaptureState.config.get()
-        mapRoot?.visibility = if (overlaysVisible && cfg.showSmallMap) View.VISIBLE else View.GONE
-        guideRoot?.visibility = if (overlaysVisible && cfg.showMiniGuide) View.VISIBLE else View.GONE
+        if (autoHiddenForCutscene && !manualOverrideAutoHide) {
+            manualOverrideAutoHide = true
+            overlaysVisible = true
+        } else {
+            overlaysVisible = !overlaysVisible
+            if (!overlaysVisible) manualOverrideAutoHide = false
+        }
+        applyWindowVisibilities()
         updateHandleLabel()
     }
 
@@ -236,6 +253,35 @@ class OverlayManager(private val context: Context) {
     fun updatePose(pose: PoseResult) {
         latestPose = pose
         val mapId = pose.mapId ?: 2
+
+        // Mirror upstream `gh-app/src/tracking_loop.rs` lines 1993-2011:
+        // Hide Small Map & Mini Guide after 3 consecutive frames without a valid minimap
+        // (cutscenes, dialogue, loading screens, menus, full-screen map, or leaving the game).
+        val cfg = CaptureState.config.get()
+        if (cfg.autoHideInCutscenes) {
+            val isGatePaused = pose.matchMethod in GATE_PAUSED_METHODS ||
+                pose.reason in GATE_PAUSED_REASONS
+            if (isGatePaused) {
+                gateRejectStreak++
+                if (gateRejectStreak >= CUTSCENE_HIDE_STREAK && !autoHiddenForCutscene) {
+                    autoHiddenForCutscene = true
+                    mainHandler.post {
+                        applyWindowVisibilities()
+                        updateHandleLabel()
+                    }
+                }
+            } else {
+                gateRejectStreak = 0
+                if (autoHiddenForCutscene || manualOverrideAutoHide) {
+                    autoHiddenForCutscene = false
+                    manualOverrideAutoHide = false
+                    mainHandler.post {
+                        applyWindowVisibilities()
+                        updateHandleLabel()
+                    }
+                }
+            }
+        }
 
         if (mapId != cachedMapId || cachedMapMeta == null) {
             cachedMapId = mapId
@@ -423,11 +469,7 @@ class OverlayManager(private val context: Context) {
                     if (dragged) {
                         prefs.edit().putInt(KEY_HANDLE_Y, params.y).apply()
                     } else {
-                        overlaysVisible = !overlaysVisible
-                        val cfg = CaptureState.config.get()
-                        mapRoot?.visibility = if (overlaysVisible && cfg.showSmallMap) View.VISIBLE else View.GONE
-                        guideRoot?.visibility = if (overlaysVisible && cfg.showMiniGuide) View.VISIBLE else View.GONE
-                        updateHandleLabel()
+                        toggleOverlaysFromHotkey()
                     }
                     true
                 }
@@ -943,10 +985,19 @@ class OverlayManager(private val context: Context) {
 
     private fun updateHandleLabel() {
         val p = latestPose
-        val dot = if (p != null && p.hasValidCoords) "●" else "○"
-        handleView?.text = if (overlaysVisible) "$dot HIDE" else "$dot MAP"
+        val shown = overlaysVisible && (!autoHiddenForCutscene || manualOverrideAutoHide)
+        val dot = if (p != null && p.hasValidCoords && !autoHiddenForCutscene) "●" else "○"
+        handleView?.text = when {
+            autoHiddenForCutscene && !manualOverrideAutoHide -> "○ AUTO"
+            shown -> "$dot HIDE"
+            else -> "$dot MAP"
+        }
         handleView?.setTextColor(
-            if (p != null && p.hasValidCoords) Color.rgb(130, 245, 165) else Color.rgb(245, 224, 175),
+            when {
+                autoHiddenForCutscene && !manualOverrideAutoHide -> Color.argb(175, 190, 200, 220)
+                p != null && p.hasValidCoords -> Color.rgb(130, 245, 165)
+                else -> Color.rgb(245, 224, 175)
+            },
         )
     }
 
@@ -1012,5 +1063,21 @@ class OverlayManager(private val context: Context) {
         private const val MAX_GUIDE_W = 680
         private const val MIN_GUIDE_BODY_H = 110
         private const val MAX_GUIDE_BODY_H = 560
+
+        // Upstream `gh-app/src/tracking_loop.rs` cutscene / menu / loading-screen auto-hide constants
+        private const val CUTSCENE_HIDE_STREAK = 3
+        private val GATE_PAUSED_METHODS = setOf(
+            "gate_rejected",
+            "gate_hold",
+            "paimon_pause",
+            "loading_pause",
+            "paused",
+        )
+        private val GATE_PAUSED_REASONS = setOf(
+            "no_circular_minimap_border",
+            "blank_or_flash_frame",
+            "paimon_hidden",
+            "loading_screen",
+        )
     }
 }

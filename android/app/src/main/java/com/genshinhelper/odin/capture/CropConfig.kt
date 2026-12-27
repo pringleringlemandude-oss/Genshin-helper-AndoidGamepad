@@ -17,6 +17,7 @@ data class CropConfig(
     val targetFps: Int = DEFAULT_TARGET_FPS,
     val showSmallMap: Boolean = true,
     val showMiniGuide: Boolean = true,
+    val autoHideInCutscenes: Boolean = true,
     val showDebugCropOverlay: Boolean = false,
 ) {
     fun clamped(screenWidth: Int, screenHeight: Int): CropConfig {
@@ -46,6 +47,7 @@ data class CropConfig(
         private const val KEY_FPS = "target_fps"
         private const val KEY_SMALL_MAP = "show_small_map"
         private const val KEY_MINI_GUIDE = "show_mini_guide"
+        private const val KEY_AUTO_HIDE = "auto_hide_cutscenes"
         private const val KEY_DEBUG_CROP = "show_debug_crop_overlay"
 
         fun load(context: Context): CropConfig {
@@ -57,6 +59,7 @@ data class CropConfig(
                 targetFps = p.getInt(KEY_FPS, DEFAULT_TARGET_FPS),
                 showSmallMap = p.getBoolean(KEY_SMALL_MAP, true),
                 showMiniGuide = p.getBoolean(KEY_MINI_GUIDE, true),
+                autoHideInCutscenes = p.getBoolean(KEY_AUTO_HIDE, true),
                 showDebugCropOverlay = p.getBoolean(KEY_DEBUG_CROP, false),
             )
         }
@@ -70,6 +73,7 @@ data class CropConfig(
                 .putInt(KEY_FPS, config.targetFps)
                 .putBoolean(KEY_SMALL_MAP, config.showSmallMap)
                 .putBoolean(KEY_MINI_GUIDE, config.showMiniGuide)
+                .putBoolean(KEY_AUTO_HIDE, config.autoHideInCutscenes)
                 .putBoolean(KEY_DEBUG_CROP, config.showDebugCropOverlay)
                 .apply()
         }
