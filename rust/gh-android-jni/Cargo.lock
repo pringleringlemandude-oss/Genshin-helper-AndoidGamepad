@@ -442,6 +442,7 @@ dependencies = [
  "gh-cv",
  "gh-net",
  "jni",
+ "ndarray",
  "reqwest",
  "serde",
  "serde_json",

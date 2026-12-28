@@ -10,6 +10,7 @@ import android.view.KeyEvent
 import android.view.accessibility.AccessibilityEvent
 import com.genshinhelper.odin.capture.CaptureState
 import com.genshinhelper.odin.capture.ScreenCaptureService
+import com.genshinhelper.odin.capture.SessionLogger
 import java.util.concurrent.atomic.AtomicBoolean
 
 /**
@@ -81,9 +82,11 @@ class OdinBackButtonService : AccessibilityService() {
             if (event.action == KeyEvent.ACTION_DOWN && event.repeatCount == 0) {
                 val action = if (isM1) {
                     Log.i(TAG, "M1 pressed -> Mark current pin done")
+                    SessionLogger.log(this, "KEY", "M1 -> MARK_CURRENT_PIN")
                     ScreenCaptureService.ACTION_MARK_CURRENT_PIN
                 } else {
                     Log.i(TAG, "M2 pressed -> Next pin")
+                    SessionLogger.log(this, "KEY", "M2 -> NEXT_PIN")
                     ScreenCaptureService.ACTION_NEXT_PIN
                 }
                 dispatchThrottledAction(action)
@@ -123,7 +126,9 @@ class OdinBackButtonService : AccessibilityService() {
 
         val chordAction = resolveUpstreamChord(r3Held, l3Held, code) ?: return false
         if (event.repeatCount == 0) {
-            Log.i(TAG, "Gamepad chord triggered -> $chordAction (key=$code, r3=$r3Held, l3=$l3Held)")
+            val msg = "Chord -> ${chordAction.substringAfterLast('.')} (key=$code, r3=$r3Held, l3=$l3Held)"
+            Log.i(TAG, msg)
+            SessionLogger.log(this, "KEY", msg)
             dispatchThrottledAction(chordAction)
         }
         consumedChordTriggers.add(code)
@@ -131,12 +136,16 @@ class OdinBackButtonService : AccessibilityService() {
     }
 
     private fun resolveUpstreamChord(r3Held: Boolean, l3Held: Boolean, triggerCode: Int): String? {
+        // Avoid `Y` (Elemental Burst) on all chords so a mistimed release never wastes Burst!
         if (r3Held) {
             return when (triggerCode) {
                 KeyEvent.KEYCODE_BUTTON_X -> ScreenCaptureService.ACTION_MARK_CURRENT_PIN
                 KeyEvent.KEYCODE_BUTTON_B -> ScreenCaptureService.ACTION_UNDO_LAST_MARK
                 KeyEvent.KEYCODE_BUTTON_R1 -> ScreenCaptureService.ACTION_NEXT_PIN
-                KeyEvent.KEYCODE_BUTTON_Y -> ScreenCaptureService.ACTION_TOGGLE_GUIDE
+                KeyEvent.KEYCODE_BUTTON_L1 -> ScreenCaptureService.ACTION_LOCK_TARGET
+                KeyEvent.KEYCODE_BUTTON_A -> ScreenCaptureService.ACTION_NEXT_TIP
+                KeyEvent.KEYCODE_DPAD_UP,
+                KeyEvent.KEYCODE_DPAD_DOWN -> ScreenCaptureService.ACTION_CYCLE_FLOOR
                 else -> null
             }
         }
@@ -144,6 +153,9 @@ class OdinBackButtonService : AccessibilityService() {
             return when (triggerCode) {
                 KeyEvent.KEYCODE_BUTTON_R1 -> ScreenCaptureService.ACTION_TOGGLE_SMALL_MAP
                 KeyEvent.KEYCODE_BUTTON_L1 -> ScreenCaptureService.ACTION_TOGGLE_OVERLAYS
+                KeyEvent.KEYCODE_BUTTON_A -> ScreenCaptureService.ACTION_CYCLE_FLOOR
+                KeyEvent.KEYCODE_BUTTON_B -> ScreenCaptureService.ACTION_TOGGLE_GUIDE
+                KeyEvent.KEYCODE_BUTTON_X -> ScreenCaptureService.ACTION_DETOUR_OR_CLEAR_LOCK
                 else -> null
             }
         }

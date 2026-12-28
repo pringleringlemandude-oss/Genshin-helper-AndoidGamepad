@@ -4,7 +4,10 @@
 //! so startup is fast and offline-friendly after the first sync.
 
 use gh_core::multimap::MultimapDb;
-use gh_net::pin_guide::{HoYoLABLabelCatalog, PinGuideFetcher};
+use gh_net::pin_guide::{
+    HoYoLABLabelCatalog, PinGuideFetcher, clean_guide_text, is_allowed_provider_image_url,
+    resized_image_url,
+};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::collections::HashMap;
@@ -70,6 +73,15 @@ pub struct PinGuideDto {
     pub image_url: String,
     pub has_image: bool,
     pub lang: String,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct GuideTipDto {
+    pub index: usize,
+    pub total: usize,
+    pub author: String,
+    pub text: String,
+    pub image_url: String,
 }
 
 pub struct MapGuideStore {
@@ -394,6 +406,148 @@ impl MapGuideStore {
             .and_then(|g| g.get(pin_id).map(|b| b.to_vec()))
     }
 
+    /// Fetches Tip #1 (official HoYoLAB description + image) PLUS community comment tips &
+    /// screenshots from HoYoLAB's public point comment API so users can cycle `‹ 1/N ›` tips!
+    pub fn fetch_pin_tips(&self, pin_id: &str, map_id: i32) -> Vec<GuideTipDto> {
+        let mut raw_tips: Vec<(String, String, String)> = Vec::new();
+        let official = self.fetch_pin_guide(pin_id, map_id);
+        let official_desc = official.description.trim().to_owned();
+        let official_img = official.image_url.trim().to_owned();
+        if !official_desc.is_empty() || !official_img.is_empty() {
+            raw_tips.push(("HoYoLAB".to_owned(), official_desc, official_img));
+        }
+
+        if !self.guide_fetcher.is_offline() && pin_id.bytes().all(|b| b.is_ascii_digit()) && !pin_id.is_empty() {
+            if let Ok(client) = reqwest::blocking::Client::builder()
+                .user_agent(USER_AGENT_STR)
+                .timeout(Duration::from_secs(6))
+                .build()
+            {
+                let url = format!(
+                    "{HOYOLAB_PUBLIC_API}/v2/map/point/comment/list?point_id={pin_id}&map_id={map_id}&app_sn=ys_obc&lang=en-us&page_size=8&page_num=1"
+                );
+                if let Ok(resp) = client
+                    .get(&url)
+                    .header("Origin", "https://act.hoyolab.com")
+                    .header("Referer", "https://act.hoyolab.com/")
+                    .send()
+                    && resp.status().is_success()
+                    && let Ok(v) = resp.json::<Value>()
+                    && let Some(list) = v.pointer("/data/list").and_then(Value::as_array)
+                {
+                    let mut seen_img: std::collections::HashSet<String> = raw_tips
+                        .iter()
+                        .filter(|(_, _, img)| !img.is_empty())
+                        .map(|(_, _, img)| img.clone())
+                        .collect();
+                    for item in list {
+                        let author = item
+                            .pointer("/user/nickname")
+                            .or_else(|| item.get("nickname"))
+                            .and_then(Value::as_str)
+                            .unwrap_or("Traveler")
+                            .trim()
+                            .to_owned();
+                        let raw_content = item
+                            .get("content")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let text = clean_guide_text(raw_content);
+                        let mut imgs: Vec<String> = Vec::new();
+                        if let Some(arr) = item.get("img_list").and_then(Value::as_array) {
+                            for im in arr {
+                                if let Some(u) = im.as_str().or_else(|| im.get("url").and_then(Value::as_str)) {
+                                    let trimmed = u.trim();
+                                    if is_allowed_provider_image_url(trimmed) {
+                                        imgs.push(trimmed.to_owned());
+                                    }
+                                }
+                            }
+                        }
+                        if imgs.is_empty() {
+                            for u in extract_img_srcs(raw_content) {
+                                if is_allowed_provider_image_url(&u) {
+                                    imgs.push(u);
+                                }
+                            }
+                        }
+                        let best_img = imgs
+                            .into_iter()
+                            .find(|u| seen_img.insert(u.clone()))
+                            .unwrap_or_default();
+                        if text.is_empty() && best_img.is_empty() {
+                            continue;
+                        }
+                        // Skip super-short unhelpful comments when they have no screenshot
+                        if best_img.is_empty() && text.len() < 12 {
+                            continue;
+                        }
+                        raw_tips.push((author, text, best_img));
+                        if raw_tips.len() >= 8 {
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+
+        let total = raw_tips.len();
+        raw_tips
+            .into_iter()
+            .enumerate()
+            .map(|(i, (author, text, image_url))| GuideTipDto {
+                index: i + 1,
+                total,
+                author,
+                text,
+                image_url,
+            })
+            .collect()
+    }
+
+    /// Downloads & caches a guide screenshot image by URL using `rustls`.
+    pub fn fetch_guide_image_by_url(&self, raw_url: &str) -> Option<Vec<u8>> {
+        let trimmed = raw_url.trim();
+        if trimmed.is_empty() || !is_allowed_provider_image_url(trimmed) {
+            return None;
+        }
+        let key = format!("url:{trimmed}");
+        if let Ok(g) = self.guide_images.lock()
+            && let Some(hit) = g.get(&key)
+        {
+            return Some(hit.to_vec());
+        }
+        if self.guide_fetcher.is_offline() {
+            return None;
+        }
+        let target = resized_image_url(trimmed);
+        let client = reqwest::blocking::Client::builder()
+            .user_agent(USER_AGENT_STR)
+            .timeout(Duration::from_secs(8))
+            .build()
+            .ok()?;
+        let resp = client
+            .get(&target)
+            .header("Referer", "https://act.hoyolab.com/")
+            .send()
+            .ok()?;
+        if !resp.status().is_success() {
+            return None;
+        }
+        let bytes = resp.bytes().ok()?;
+        if bytes.is_empty() || bytes.len() > 8 * 1024 * 1024 {
+            return None;
+        }
+        let vec = bytes.to_vec();
+        if let Ok(mut g) = self.guide_images.lock() {
+            if g.len() > 32 {
+                g.clear();
+            }
+            g.insert(key, Arc::from(vec.as_slice()));
+        }
+        Some(vec)
+    }
+
     pub fn stop(&self) {
         self.guide_fetcher.stop();
     }
@@ -519,4 +673,29 @@ pub fn has_cached_pins(base_dir: &Path, map_id: i32) -> bool {
         .join("cache")
         .join(format!("pins_map_{map_id}.json"))
         .is_file()
+}
+
+fn extract_img_srcs(html: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut rest = html;
+    while let Some(pos) = rest.find("src=") {
+        let after = &rest[pos + 4..];
+        let mut chars = after.chars();
+        let Some(quote) = chars.next() else {
+            break;
+        };
+        if quote == '"' || quote == '\'' {
+            let tail = chars.as_str();
+            if let Some(end) = tail.find(quote) {
+                let candidate = tail[..end].trim();
+                if candidate.starts_with("https://") || candidate.starts_with("http://") {
+                    out.push(candidate.to_owned());
+                }
+                rest = &tail[end + 1..];
+                continue;
+            }
+        }
+        rest = after;
+    }
+    out
 }

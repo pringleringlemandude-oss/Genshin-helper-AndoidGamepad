@@ -10,8 +10,8 @@ android {
         applicationId = "com.genshinhelper.odin"
         minSdk = 33
         targetSdk = 33
-        versionCode = 11
-        versionName = "0.5.4-odin2"
+        versionCode = 20
+        versionName = "0.6.5-odin2"
 
         ndk {
             abiFilters += "arm64-v8a"

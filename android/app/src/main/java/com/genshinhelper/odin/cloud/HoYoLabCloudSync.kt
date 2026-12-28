@@ -52,57 +52,70 @@ object HoYoLabCloudSync {
         Thread(r, "HoYoLabCloudWorker").apply { isDaemon = true }
     }
 
-    fun isSignedIn(context: Context): Boolean {
-        val cookie = getCookieHeader(context)
+    private fun keyPrefix(context: Context, profile: AccountProfile = AccountProfileStore.active(context)): String {
+        // Keep Main on the original unprefixed keys so existing logins migrate seamlessly.
+        return if (profile == AccountProfile.ALT) "alt_" else ""
+    }
+
+    fun isSignedIn(context: Context, profile: AccountProfile = AccountProfileStore.active(context)): Boolean {
+        val cookie = getCookieHeader(context, profile)
         return cookie.isNotBlank() && hasAuthCookieKeys(cookie)
     }
 
-    fun uidHint(context: Context): String {
+    fun uidHint(context: Context, profile: AccountProfile = AccountProfileStore.active(context)): String {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_UID_HINT, "")
+            .getString("${keyPrefix(context, profile)}$KEY_UID_HINT", "")
             .orEmpty()
     }
 
-    fun lastSyncText(context: Context): String {
+    fun lastSyncText(context: Context, profile: AccountProfile = AccountProfileStore.active(context)): String {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_LAST_SYNC_TEXT, "Not signed in")
+            .getString("${keyPrefix(context, profile)}$KEY_LAST_SYNC_TEXT", "Not signed in")
             .orEmpty()
     }
 
-    fun setLastSyncText(context: Context, text: String) {
+    fun setLastSyncText(context: Context, text: String, profile: AccountProfile = AccountProfileStore.active(context)) {
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_LAST_SYNC_TEXT, text)
+            .putString("${keyPrefix(context, profile)}$KEY_LAST_SYNC_TEXT", text)
             .apply()
     }
 
-    fun getCookieHeader(context: Context): String {
+    fun getCookieHeader(context: Context, profile: AccountProfile = AccountProfileStore.active(context)): String {
         return context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .getString(KEY_COOKIE, "")
+            .getString("${keyPrefix(context, profile)}$KEY_COOKIE", "")
             .orEmpty()
     }
 
-    fun saveCookieHeader(context: Context, cookieHeader: String) {
+    fun saveCookieHeader(context: Context, cookieHeader: String, profile: AccountProfile = AccountProfileStore.active(context)) {
         val uid = extractUidHint(cookieHeader)
+        val pfx = keyPrefix(context, profile)
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
             .edit()
-            .putString(KEY_COOKIE, cookieHeader)
-            .putString(KEY_UID_HINT, uid)
+            .putString("${pfx}$KEY_COOKIE", cookieHeader)
+            .putString("${pfx}$KEY_UID_HINT", uid)
             .apply()
     }
 
-    fun signOut(context: Context) {
-        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .clear()
-            .apply()
+    fun clearWebViewCookies() {
         try {
             val cm = CookieManager.getInstance()
             cm.removeAllCookies(null)
             cm.flush()
         } catch (_: Throwable) {
         }
-        Log.i(TAG, "Signed out of HoYoLAB cloud sync")
+    }
+
+    fun signOut(context: Context, profile: AccountProfile = AccountProfileStore.active(context)) {
+        val pfx = keyPrefix(context, profile)
+        context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .remove("${pfx}$KEY_COOKIE")
+            .remove("${pfx}$KEY_UID_HINT")
+            .remove("${pfx}$KEY_LAST_SYNC_TEXT")
+            .apply()
+        clearWebViewCookies()
+        Log.i(TAG, "Signed out of HoYoLAB cloud sync (${profile.label})")
     }
 
     /**

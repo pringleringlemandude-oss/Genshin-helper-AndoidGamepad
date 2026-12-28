@@ -3,6 +3,7 @@
 
 #![cfg_attr(not(target_os = "android"), allow(dead_code))]
 
+use crate::full_map_sync::{AndroidFullMapSync, FullMapSyncSnapshot};
 use crate::map_guide_bridge::MapGuideStore;
 use gh_core::assets::{REQUIRED_ASSETS, verify_data_dir};
 use gh_core::config::HoyolabSyncConfig;
@@ -42,21 +43,57 @@ pub struct PoseDebugSnapshot {
     pub relocator_ready: bool,
 }
 
+#[derive(Debug, Clone, Serialize)]
+pub struct UndergroundOverlayMetaDto {
+    pub has_overlay: bool,
+    pub map_id: i32,
+    pub group_id: i32,
+    pub floor_id: i32,
+    pub floor_short: String,
+    pub floor_name: String,
+    pub lx: f64,
+    pub rx: f64,
+    pub ly: f64,
+    pub ry: f64,
+    pub overlapping_count: usize,
+    pub manual_locked: bool,
+}
+
+#[derive(Debug, Clone, Serialize)]
+pub struct FloorCycleResultDto {
+    pub ok: bool,
+    pub mode: String,
+    pub is_underground: bool,
+    pub floor_id: Option<i32>,
+    pub floor_name: String,
+    pub total_floors: usize,
+    pub message: String,
+}
+
 pub struct AndroidTrackingSession {
     #[allow(dead_code)]
     pub data_dir: PathBuf,
+    pub ug_overlays_dir: PathBuf,
+    pub routes_dir: PathBuf,
     #[allow(dead_code)]
     pub maps_db: Arc<MultimapDb>,
     pub hd_provider: Arc<HoyolabHdTileProvider>,
+    pub ug_provider: Arc<UndergroundOverlayProvider>,
     pub global_relocator: Arc<TeyvatGlobalRelocator>,
+    pub locator: Arc<MapLocator>,
+    pub full_map_sync: AndroidFullMapSync,
     pub tracker: HybridMinimapTracker,
     pub map_guide: Arc<MapGuideStore>,
     pub last_debug_json: String,
+    pub last_known_pos: Option<(i32, f64, f64)>,
+    pub last_known_ts: f64,
+    pub floor_cycle_cursor: Option<usize>,
 }
 
 impl Drop for AndroidTrackingSession {
     fn drop(&mut self) {
         self.map_guide.stop();
+        self.ug_provider.close();
         self.hd_provider.close();
     }
 }
@@ -99,6 +136,7 @@ impl AndroidTrackingSession {
 
         let tiles_dir = base_dir.join("tiles");
         let ug_overlays_dir = base_dir.join("ug_overlays");
+        let routes_dir = base_dir.join("routes");
         let cache_dir = base_dir.join("cache");
         let paimon_cache_path = cache_dir.join("paimon_tpl.png");
         let global_index_path = {
@@ -120,6 +158,8 @@ impl AndroidTrackingSession {
         })?;
         std::fs::create_dir_all(&cache_dir)
             .map_err(|e| format!("failed to create cache dir {}: {e}", cache_dir.display()))?;
+        std::fs::create_dir_all(&routes_dir)
+            .map_err(|e| format!("failed to create routes dir {}: {e}", routes_dir.display()))?;
 
         let mut locator = MapLocator::with_paths(
             LocatorPaths {
@@ -141,10 +181,13 @@ impl AndroidTrackingSession {
             false,
         ));
         locator.set_global_relocator(Some(Arc::clone(&global_relocator)));
+        locator.set_view_sift_fallback(true);
         global_relocator.warmup_async();
         global_relocator.warmup_region_classifier_async();
 
         let maps_db = locator.multimap_db_arc();
+        let terrain_data_clone = locator.terrain_data().clone();
+        let locator = Arc::new(locator);
 
         let hd_provider = Arc::new(
             HoyolabHdTileProvider::from_config(HdTileConfig {
@@ -165,7 +208,7 @@ impl AndroidTrackingSession {
 
         let ug_provider = Arc::new(
             UndergroundOverlayProvider::from_config(UndergroundOverlayConfig {
-                disk_dir: ug_overlays_dir,
+                disk_dir: ug_overlays_dir.clone(),
                 maps_db: Arc::clone(&maps_db),
                 timeout: if offline {
                     Duration::from_secs(1)
@@ -185,7 +228,7 @@ impl AndroidTrackingSession {
                 npz_path,
                 use_default_npz: false,
                 disk_cache_dir: Some(tiles_dir),
-                terrain_data: locator.terrain_data().clone(),
+                terrain_data: terrain_data_clone,
                 tile_provider: Some(Arc::clone(&hd_provider) as Arc<dyn TileProvider>),
                 async_fetch: true,
                 ..Default::default()
@@ -208,12 +251,20 @@ impl AndroidTrackingSession {
 
         Ok(Self {
             data_dir,
+            ug_overlays_dir,
+            routes_dir,
             maps_db,
             hd_provider,
+            ug_provider,
             global_relocator,
+            locator,
+            full_map_sync: AndroidFullMapSync::new(),
             tracker,
             map_guide,
             last_debug_json: "{}".to_owned(),
+            last_known_pos: None,
+            last_known_ts: 0.0,
+            floor_cycle_cursor: None,
         })
     }
 
@@ -245,6 +296,23 @@ impl AndroidTrackingSession {
             .step(Some(view), now, None)
             .map_err(|e| format!("tracker.step failed: {e}"))?;
 
+        if !matches!(
+            pose.match_method.as_str(),
+            "gate_rejected" | "gate_hold" | "paimon_pause" | "loading_pause" | "paused"
+        ) && !matches!(
+            pose.reason.as_deref(),
+            Some("no_circular_minimap_border" | "blank_or_flash_frame" | "paimon_hidden" | "loading_screen")
+        ) {
+            self.full_map_sync.reset();
+        }
+
+        if let (Some(mid), Some(wx), Some(wy)) = (pose.map_id, pose.world_x, pose.world_y) {
+            self.last_known_pos = Some((mid, wx, wy));
+            if let Some(t) = now {
+                self.last_known_ts = t;
+            }
+        }
+
         let result = pose_to_array(&pose);
         let debug = PoseDebugSnapshot {
             state: format!("{:?}", pose.state),
@@ -255,7 +323,7 @@ impl AndroidTrackingSession {
             confidence: pose.confidence,
             is_underground: pose.is_underground,
             floor_id: pose.floor_id,
-            floor_name: pose.floor_name,
+            floor_name: sanitize_en_floor_label(&pose.floor_name, pose.is_underground),
             match_method: pose.match_method,
             sift_inliers: pose.sift_inliers,
             reason: pose.reason,
@@ -265,6 +333,238 @@ impl AndroidTrackingSession {
             self.last_debug_json = json;
         }
         Ok(result)
+    }
+
+    /// Processes a full-screen RGBA8888 capture (throttled ~1.5 Hz while minimap is hidden).
+    /// Detects the Full-Screen Map (`M-Map`) across both PC and Android HUD scales, locates
+    /// the player via upstream `MapLocator`, and anchors `HybridMinimapTracker::set_map_m_anchor`.
+    pub fn try_full_map_anchor_rgba(
+        &mut self,
+        width: u32,
+        height: u32,
+        stride: usize,
+        rgba_bytes: &[u8],
+        timestamp_sec: f64,
+    ) -> Result<FullMapSyncSnapshot, String> {
+        let current_map_id = self.last_known_pos.map(|(mid, _, _)| mid);
+        let snap = self.full_map_sync.step_rgba(
+            width,
+            height,
+            stride,
+            rgba_bytes,
+            timestamp_sec,
+            current_map_id,
+            &self.locator,
+            &mut self.tracker,
+        )?;
+        if snap.anchored {
+            if let (Some(mid), Some(wx), Some(wy)) = (snap.map_id, snap.world_x, snap.world_y) {
+                self.last_known_pos = Some((mid, wx, wy));
+                if timestamp_sec.is_finite() && timestamp_sec > 0.0 {
+                    self.last_known_ts = timestamp_sec;
+                }
+            }
+            let debug = PoseDebugSnapshot {
+                state: "Locked".to_owned(),
+                map_id: snap.map_id,
+                world_x: snap.world_x,
+                world_y: snap.world_y,
+                heading: snap.heading,
+                confidence: 0.99,
+                is_underground: snap.is_underground,
+                floor_id: snap.floor_id,
+                floor_name: snap.floor_name.clone(),
+                match_method: "map_m_anchor".to_owned(),
+                sift_inliers: 0,
+                reason: None,
+                relocator_ready: self.global_relocator.is_ready(),
+            };
+            if let Ok(json) = serde_json::to_string(&debug) {
+                self.last_debug_json = json;
+            }
+        }
+        Ok(snap)
+    }
+
+    /// Resolves metadata for the active underground cave overlay at `(map_id, wx, wy, floor_id)`
+    /// and triggers non-blocking download into `ug_overlays_dir`.
+    pub fn get_underground_overlay_meta(
+        &self,
+        map_id: i32,
+        world_x: f64,
+        world_y: f64,
+        floor_id: i32,
+    ) -> UndergroundOverlayMetaDto {
+        let overlapping = self
+            .ug_provider
+            .find_overlapping_floors(map_id, world_x, world_y, 35.0);
+        let manual_locked = self.tracker.manual_floor_locked();
+
+        let matched = if floor_id > 0 {
+            self.maps_db
+                .get_floor_overlay(map_id, floor_id, None)
+                .or_else(|| overlapping.iter().find(|r| r.floor_id == floor_id).cloned())
+        } else {
+            None
+        };
+
+        if let Some(rec) = matched {
+            self.ug_provider
+                .prefetch_overlay_async(map_id, Some(rec.group_id), rec.floor_id);
+            UndergroundOverlayMetaDto {
+                has_overlay: true,
+                map_id,
+                group_id: rec.group_id,
+                floor_id: rec.floor_id,
+                floor_short: sanitize_en_floor_label(&rec.floor_short, true),
+                floor_name: sanitize_en_floor_label(&rec.floor_short, true),
+                lx: rec.lx,
+                rx: rec.rx,
+                ly: rec.ly,
+                ry: rec.ry,
+                overlapping_count: overlapping.len(),
+                manual_locked,
+            }
+        } else {
+            UndergroundOverlayMetaDto {
+                has_overlay: false,
+                map_id,
+                group_id: 0,
+                floor_id: 0,
+                floor_short: "G".to_owned(),
+                floor_name: "Surface".to_owned(),
+                lx: 0.0,
+                rx: 0.0,
+                ly: 0.0,
+                ry: 0.0,
+                overlapping_count: overlapping.len(),
+                manual_locked,
+            }
+        }
+    }
+
+    /// Returns cached underground cave overlay PNG bytes (or triggers async download if absent).
+    pub fn get_underground_overlay_png(
+        &self,
+        map_id: i32,
+        group_id: i32,
+        floor_id: i32,
+    ) -> Option<Vec<u8>> {
+        if floor_id <= 0 {
+            return None;
+        }
+        let path = self
+            .ug_overlays_dir
+            .join(format!("{map_id}_g{group_id}_f{floor_id}.png"));
+        if let Ok(bytes) = std::fs::read(&path)
+            && !bytes.is_empty()
+        {
+            return Some(bytes);
+        }
+        self.ug_provider
+            .prefetch_overlay_async(map_id, Some(group_id), floor_id);
+        None
+    }
+
+    /// Mirrors PC `Alt + B`: cycles overlapping underground floors -> Surface (`G`) lock -> Auto unlock.
+    pub fn cycle_underground_floor(&mut self) -> FloorCycleResultDto {
+        let Some((map_id, wx, wy)) = self.last_known_pos else {
+            return FloorCycleResultDto {
+                ok: false,
+                mode: "none".to_owned(),
+                is_underground: false,
+                floor_id: None,
+                floor_name: "G".to_owned(),
+                total_floors: 0,
+                message: "Wait for position lock first".to_owned(),
+            };
+        };
+
+        let mut floors = self.ug_provider.find_overlapping_floors(map_id, wx, wy, 40.0);
+        floors.sort_by_key(|f| (f.floor_index, f.floor_id));
+        let n = floors.len();
+
+        if n == 0 {
+            let _ = self.tracker.clear_manual_floor_lock();
+            self.floor_cycle_cursor = None;
+            return FloorCycleResultDto {
+                ok: true,
+                mode: "auto".to_owned(),
+                is_underground: false,
+                floor_id: None,
+                floor_name: "G".to_owned(),
+                total_floors: 0,
+                message: "No underground caves here (Surface G)".to_owned(),
+            };
+        }
+
+        // Cycle slots: 0..n-1 = underground floors, n = Surface (G) locked, n+1 = Auto unlock
+        let next_slot = match self.floor_cycle_cursor {
+            None => 0,
+            Some(cur) => (cur + 1) % (n + 2),
+        };
+        let ts = if self.last_known_ts > 0.0 {
+            Some(self.last_known_ts + 0.01)
+        } else {
+            None
+        };
+
+        if next_slot < n {
+            let rec = &floors[next_slot];
+            let label = if !rec.floor_short.is_empty() {
+                rec.floor_short.clone()
+            } else {
+                format!("B{}", next_slot + 1)
+            };
+            self.ug_provider
+                .prefetch_overlay_async(map_id, Some(rec.group_id), rec.floor_id);
+            let _ = self.tracker.set_manual_anchor(
+                map_id,
+                wx,
+                wy,
+                true,
+                Some(rec.floor_id),
+                &label,
+                true,
+                ts,
+            );
+            self.floor_cycle_cursor = Some(next_slot);
+            FloorCycleResultDto {
+                ok: true,
+                mode: "locked".to_owned(),
+                is_underground: true,
+                floor_id: Some(rec.floor_id),
+                floor_name: label.clone(),
+                total_floors: n,
+                message: format!("Floor Lock: {label} ({}/{n})", next_slot + 1),
+            }
+        } else if next_slot == n {
+            let _ = self
+                .tracker
+                .set_manual_anchor(map_id, wx, wy, false, None, "G", true, ts);
+            self.floor_cycle_cursor = Some(next_slot);
+            FloorCycleResultDto {
+                ok: true,
+                mode: "locked".to_owned(),
+                is_underground: false,
+                floor_id: None,
+                floor_name: "G".to_owned(),
+                total_floors: n,
+                message: "Floor Lock: Surface (G)".to_owned(),
+            }
+        } else {
+            let _ = self.tracker.clear_manual_floor_lock();
+            self.floor_cycle_cursor = None;
+            FloorCycleResultDto {
+                ok: true,
+                mode: "auto".to_owned(),
+                is_underground: false,
+                floor_id: None,
+                floor_name: "G".to_owned(),
+                total_floors: n,
+                message: "Floor: Auto Detect".to_owned(),
+            }
+        }
     }
 }
 
@@ -283,6 +583,22 @@ fn best_heading(pose: &MinimapPose) -> Option<f64> {
     pose.camera_heading
         .or(pose.body_heading)
         .or(pose.view_heading)
+}
+
+fn sanitize_en_floor_label(raw: &str, is_underground: bool) -> String {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return if is_underground { "B1".to_owned() } else { "G".to_owned() };
+    }
+    if trimmed.is_ascii() {
+        return trimmed.to_owned();
+    }
+    // Strip non-ASCII Vietnamese labels (e.g. "Mặt đất" / "Tầng hầm") down to clean English tags
+    if is_underground {
+        "B1".to_owned()
+    } else {
+        "G".to_owned()
+    }
 }
 
 fn pose_to_array(pose: &MinimapPose) -> [f64; 5] {

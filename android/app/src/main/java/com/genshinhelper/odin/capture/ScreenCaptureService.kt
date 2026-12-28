@@ -30,12 +30,14 @@ import android.widget.LinearLayout
 import android.widget.TextView
 import com.genshinhelper.odin.cloud.HoYoLabCloudSync
 import com.genshinhelper.odin.cv.NativeCvBridge
+import com.genshinhelper.odin.cv.PoseResult
 import com.genshinhelper.odin.overlay.CollectedPinsStore
 import com.genshinhelper.odin.overlay.OverlayManager
 import com.genshinhelper.odin.ui.CropPreviewView
 import com.genshinhelper.odin.ui.MainActivity
 import java.io.File
 import java.io.FileOutputStream
+import java.nio.ByteBuffer
 import java.util.concurrent.atomic.AtomicBoolean
 import kotlin.concurrent.thread
 
@@ -76,6 +78,19 @@ class ScreenCaptureService : Service() {
     private val cvBusy = AtomicBoolean(false)
     private var cvInputBitmap: Bitmap? = null
     private var lastLogcatNs: Long = 0L
+    private var lastFilePoseLogNs: Long = 0L
+    private var lastLoggedMapId: Int? = null
+    private var lastLoggedState: String = ""
+    private var lastLoggedFloor: String = ""
+
+    // Full-Screen Map (M) Auto-Sync: lazily allocated ONLY when minimap is hidden (~1.5 Hz)
+    private val minimapHiddenForFullMap = AtomicBoolean(false)
+    private val fullMapBusy = AtomicBoolean(false)
+    private var lastFullMapCheckNs: Long = 0L
+    private var lastFullMapLogNs: Long = 0L
+    private var fullFrameBitmap: Bitmap? = null
+    private var fullFramePackedBuf: ByteBuffer? = null
+    private var fullFrameRowBytes: ByteArray = ByteArray(0)
 
     // Milestone 4: Floating Small Map + collapsible Mini Guide overlays (right side)
     private var overlayManager: OverlayManager? = null
@@ -110,7 +125,8 @@ class ScreenCaptureService : Service() {
             }
 
             ACTION_SYNC_PINS -> {
-                triggerPinSyncAsync(2)
+                val activeMapId = CaptureState.latestPose.get()?.mapId ?: 2
+                triggerPinSyncAsync(activeMapId)
                 return START_NOT_STICKY
             }
 
@@ -149,8 +165,64 @@ class ScreenCaptureService : Service() {
                 return START_NOT_STICKY
             }
 
+            ACTION_CYCLE_FLOOR -> {
+                mainHandler.post { overlayManager?.cycleFloorFromHotkey() }
+                return START_NOT_STICKY
+            }
+
+            ACTION_LOCK_TARGET -> {
+                mainHandler.post { overlayManager?.lockTargetFromHotkey() }
+                return START_NOT_STICKY
+            }
+
+            ACTION_NEXT_TIP -> {
+                mainHandler.post { overlayManager?.nextTipFromHotkey() }
+                return START_NOT_STICKY
+            }
+
+            ACTION_DETOUR_OR_CLEAR_LOCK -> {
+                mainHandler.post { overlayManager?.detourOrClearLockFromHotkey() }
+                return START_NOT_STICKY
+            }
+
+            ACTION_START_AUTO_ROUTE -> {
+                mainHandler.post { overlayManager?.startAutoRoute() }
+                return START_NOT_STICKY
+            }
+
+            ACTION_IMPORT_ROUTE_JSON -> {
+                val rawJson = intent.getStringExtra(EXTRA_ROUTE_JSON)
+                if (!rawJson.isNullOrBlank()) {
+                    mainHandler.post { overlayManager?.importRouteJson(rawJson) }
+                }
+                return START_NOT_STICKY
+            }
+
+            ACTION_STOP_ROUTE -> {
+                mainHandler.post { overlayManager?.stopRoute() }
+                return START_NOT_STICKY
+            }
+
+            ACTION_PREV_ROUTE_STOP -> {
+                mainHandler.post { overlayManager?.prevRouteStop() }
+                return START_NOT_STICKY
+            }
+
+            ACTION_NEXT_ROUTE_STOP -> {
+                mainHandler.post { overlayManager?.nextRouteStop() }
+                return START_NOT_STICKY
+            }
+
             ACTION_CLOUD_PULL -> {
                 triggerCloudPullAsync()
+                return START_NOT_STICKY
+            }
+
+            ACTION_PROFILE_SWITCHED -> {
+                mainHandler.post { overlayManager?.onProfileSwitched() }
+                if (HoYoLabCloudSync.isSignedIn(this)) {
+                    triggerCloudPullAsync()
+                }
                 return START_NOT_STICKY
             }
 
@@ -308,6 +380,11 @@ class ScreenCaptureService : Service() {
             CaptureState.notifyUpdated()
         }
         Log.i(TAG, "Started MediaProjection capture at ${captureWidth}x${captureHeight}")
+        SessionLogger.log(
+            this,
+            "SESSION",
+            "Started v0.6.5-odin2 capture ${captureWidth}x${captureHeight} profile=${com.genshinhelper.odin.cloud.AccountProfileStore.active(this).label}",
+        )
     }
 
     private fun initTrackerIfDataReady() {
@@ -405,6 +482,7 @@ class ScreenCaptureService : Service() {
 
             val t0 = System.nanoTime()
             val cropped = extractCropBitmap(image, cfg)
+            val darkMinimapFrac = computeMinimapDarkFraction(cropPixels, cfg.cropSize)
             val cropMs = (System.nanoTime() - t0) / 1_000_000.0
 
             totalFrames++
@@ -433,19 +511,34 @@ class ScreenCaptureService : Service() {
                 val worker = cvHandler
                 if (worker != null) {
                     val bmpForCv = prepareCvBitmap(cropped)
+                    val darkMinimapFraction = darkMinimapFrac
                     worker.post {
                         try {
                             val pose = NativeCvBridge.processBitmapAndParse(bmpForCv, tsSec)
                             CaptureState.relocatorReady.set(pose.relocatorReady)
                             CaptureState.latestPose.set(pose)
 
+                            val minimapGone = pose.matchMethod in FULL_MAP_TRIGGER_METHODS ||
+                                pose.reason in FULL_MAP_TRIGGER_REASONS
+                            minimapHiddenForFullMap.set(minimapGone)
+
                             val logNow = System.nanoTime()
                             if (pose.hasValidCoords || (logNow - lastLogcatNs) >= 1_000_000_000L) {
                                 lastLogcatNs = logNow
                                 Log.i(TAG_COORDS, pose.formatLogcat())
                             }
+                            val stateChanged = pose.mapId != lastLoggedMapId ||
+                                pose.state != lastLoggedState ||
+                                pose.floorName != lastLoggedFloor
+                            if (stateChanged || (logNow - lastFilePoseLogNs) >= 5_000_000_000L) {
+                                lastFilePoseLogNs = logNow
+                                lastLoggedMapId = pose.mapId
+                                lastLoggedState = pose.state
+                                lastLoggedFloor = pose.floorName
+                                SessionLogger.log(this, "POS", pose.formatLogcat())
+                            }
 
-                            overlayManager?.updatePose(pose)
+                            overlayManager?.updatePose(pose, darkMinimapFraction)
                             mainHandler.post {
                                 debugCoordsLabel?.text = pose.formatCompact()
                                 CaptureState.notifyUpdated()
@@ -458,6 +551,92 @@ class ScreenCaptureService : Service() {
                     }
                 } else {
                     cvBusy.set(false)
+                }
+            }
+
+            // Full-Screen Map (M) Auto-Sync: runs ONLY when the minimap is gone (e.g. player
+            // opened the in-game Map to re-anchor) at ~1.5 Hz, adding zero work during gameplay.
+            if (cfg.autoSyncFullMap &&
+                CaptureState.trackerReady.get() &&
+                minimapHiddenForFullMap.get() &&
+                (nowNs - lastFullMapCheckNs) >= FULL_MAP_POLL_INTERVAL_NS &&
+                fullMapBusy.compareAndSet(false, true)
+            ) {
+                lastFullMapCheckNs = nowNs
+                val worker = cvHandler
+                val fullBmp = if (worker != null) copyFullFrameToBitmap(image) else null
+                if (worker != null && fullBmp != null) {
+                    val tsSec = nowNs / 1_000_000_000.0
+                    worker.post {
+                        try {
+                            val res = NativeCvBridge.tryFullMapAnchorAndParse(fullBmp, tsSec)
+                            if (res.anchored && !res.worldX.isNaN() && !res.worldY.isNaN()) {
+                                val syncMsg = String.format(
+                                    "M_MAP_SYNCED map=%s(%s) x=%.1f y=%.1f floor=%s ug=%s slider=%.3f/%.3f(x%.2f) cv=%.1fms",
+                                    res.mapId?.toString() ?: "?",
+                                    res.mapName ?: "",
+                                    res.worldX,
+                                    res.worldY,
+                                    res.floorName,
+                                    res.isUnderground,
+                                    res.sliderScore,
+                                    res.sliderCcoeff,
+                                    res.sliderScale,
+                                    res.cvMs,
+                                )
+                                Log.i(TAG_COORDS, syncMsg)
+                                SessionLogger.log(this, "MMAP", syncMsg)
+                                val layerId = if (res.isUnderground) {
+                                    (res.floorId ?: 1).toDouble()
+                                } else {
+                                    0.0
+                                }
+                                val anchoredPose = PoseResult(
+                                    x = res.worldX,
+                                    y = res.worldY,
+                                    heading = res.heading,
+                                    confidence = 0.99,
+                                    layerId = layerId,
+                                    state = "Locked",
+                                    mapId = res.mapId,
+                                    floorName = res.floorName,
+                                    matchMethod = "map_m_anchor",
+                                    siftInliers = 0,
+                                    reason = null,
+                                    relocatorReady = CaptureState.relocatorReady.get(),
+                                    cvMs = res.cvMs,
+                                )
+                                CaptureState.latestPose.set(anchoredPose)
+                                overlayManager?.onFullMapAnchored(anchoredPose, res.mapName)
+                                mainHandler.post { CaptureState.notifyUpdated() }
+                            } else if (res.mapOpen && !res.alreadySynced) {
+                                val logNow = System.nanoTime()
+                                if ((logNow - lastFullMapLogNs) >= 1_500_000_000L) {
+                                    lastFullMapLogNs = logNow
+                                    val openMsg = String.format(
+                                        "M_MAP_OPEN anchored=false arrow=%s cands=%d ug=%s t=%.2f reason=%s slider=%.3f/%.3f(x%.2f) cv=%.1fms",
+                                        res.arrowDetected,
+                                        res.candidatesCount,
+                                        res.isUnderground,
+                                        if (res.ratioT.isNaN()) -1.0 else res.ratioT,
+                                        res.reason ?: "none",
+                                        res.sliderScore,
+                                        res.sliderCcoeff,
+                                        res.sliderScale,
+                                        res.cvMs,
+                                    )
+                                    Log.i(TAG_COORDS, openMsg)
+                                    SessionLogger.log(this, "MMAP", openMsg)
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            Log.e(TAG_COORDS, "Full-map anchor exception: ${t.message}")
+                        } finally {
+                            fullMapBusy.set(false)
+                        }
+                    }
+                } else {
+                    fullMapBusy.set(false)
                 }
             }
 
@@ -477,6 +656,95 @@ class ScreenCaptureService : Service() {
         } finally {
             image.close()
         }
+    }
+
+    private fun copyFullFrameToBitmap(image: Image): Bitmap? {
+        val w = image.width
+        val h = image.height
+        if (w < 800 || h < 480) return null
+        val plane = image.planes[0]
+        val buffer = plane.buffer
+        val pixelStride = plane.pixelStride
+        val rowStride = plane.rowStride
+        if (pixelStride != 4) return null
+
+        var bmp = fullFrameBitmap
+        if (bmp == null || bmp.isRecycled || bmp.width != w || bmp.height != h) {
+            bmp?.recycle()
+            bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            fullFrameBitmap = bmp
+        }
+
+        val tightRowBytes = w * 4
+        if (rowStride == tightRowBytes && buffer.limit() >= tightRowBytes * h) {
+            buffer.position(0)
+            bmp.copyPixelsFromBuffer(buffer)
+            return bmp
+        }
+
+        val totalBytes = tightRowBytes * h
+        var packed = fullFramePackedBuf
+        if (packed == null || packed.capacity() < totalBytes) {
+            packed = ByteBuffer.allocateDirect(totalBytes)
+            fullFramePackedBuf = packed
+        }
+        if (fullFrameRowBytes.size < tightRowBytes) {
+            fullFrameRowBytes = ByteArray(tightRowBytes)
+        }
+        val rowArr = fullFrameRowBytes
+        packed.clear()
+        val limit = buffer.limit()
+        for (row in 0 until h) {
+            val offset = row * rowStride
+            if (offset < 0 || offset + tightRowBytes > limit) {
+                rowArr.fill(0)
+            } else {
+                buffer.position(offset)
+                buffer.get(rowArr, 0, tightRowBytes)
+            }
+            packed.put(rowArr, 0, tightRowBytes)
+        }
+        packed.flip()
+        bmp.copyPixelsFromBuffer(packed)
+        return bmp
+    }
+
+    /**
+     * Measures what fraction of the circular minimap interior ring (`r in 0.22..0.82`) is pitch-black
+     * void (`max(R,G,B) < 34`). Domains, Spiral Abyss, and indoor instances have ~55-95% black void
+     * surrounding the tiny arena floor, whereas open-world terrain rarely exceeds 35%.
+     */
+    private fun computeMinimapDarkFraction(pixels: IntArray, size: Int): Double {
+        if (size < 64 || pixels.size < size * size) return 0.0
+        val half = size * 0.5
+        val rMinSq = (half * 0.22) * (half * 0.22)
+        val rMaxSq = (half * 0.82) * (half * 0.82)
+        var total = 0
+        var dark = 0
+        var y = 0
+        while (y < size) {
+            val dy = y - half
+            val dySq = dy * dy
+            val rowOff = y * size
+            var x = 0
+            while (x < size) {
+                val dx = x - half
+                val dSq = dx * dx + dySq
+                if (dSq >= rMinSq && dSq <= rMaxSq) {
+                    val px = pixels[rowOff + x]
+                    val r = (px ushr 16) and 0xFF
+                    val g = (px ushr 8) and 0xFF
+                    val b = px and 0xFF
+                    total++
+                    if (maxOf(r, maxOf(g, b)) < 36) {
+                        dark++
+                    }
+                }
+                x += 4
+            }
+            y += 4
+        }
+        return if (total == 0) 0.0 else dark.toDouble() / total.toDouble()
     }
 
     private fun prepareCvBitmap(cropped: Bitmap): Bitmap {
@@ -698,6 +966,10 @@ class ScreenCaptureService : Service() {
         cropBuffers = arrayOfNulls(3)
         cvInputBitmap?.recycle()
         cvInputBitmap = null
+        fullFrameBitmap?.recycle()
+        fullFrameBitmap = null
+        fullFramePackedBuf = null
+        fullFrameRowBytes = ByteArray(0)
         super.onDestroy()
     }
 
@@ -706,6 +978,21 @@ class ScreenCaptureService : Service() {
         private const val TAG_COORDS = "GenshinCoords"
         private const val CHANNEL_ID = "genshin_capture_channel"
         private const val NOTIFICATION_ID = 2001
+        private const val FULL_MAP_POLL_INTERVAL_NS = 650_000_000L
+
+        private val FULL_MAP_TRIGGER_METHODS = setOf(
+            "gate_rejected",
+            "gate_hold",
+            "paimon_pause",
+            "loading_pause",
+            "paused",
+        )
+        private val FULL_MAP_TRIGGER_REASONS = setOf(
+            "no_circular_minimap_border",
+            "blank_or_flash_frame",
+            "paimon_hidden",
+            "loading_screen",
+        )
 
         const val ACTION_START = "com.genshinhelper.odin.action.START"
         const val ACTION_STOP = "com.genshinhelper.odin.action.STOP"
@@ -719,12 +1006,23 @@ class ScreenCaptureService : Service() {
         const val ACTION_TOGGLE_GUIDE = "com.genshinhelper.odin.action.TOGGLE_GUIDE"
         const val ACTION_TOGGLE_SMALL_MAP = "com.genshinhelper.odin.action.TOGGLE_SMALL_MAP"
         const val ACTION_TOGGLE_OVERLAYS = "com.genshinhelper.odin.action.TOGGLE_OVERLAYS"
+        const val ACTION_CYCLE_FLOOR = "com.genshinhelper.odin.action.CYCLE_FLOOR"
+        const val ACTION_LOCK_TARGET = "com.genshinhelper.odin.action.LOCK_TARGET"
+        const val ACTION_NEXT_TIP = "com.genshinhelper.odin.action.NEXT_TIP"
+        const val ACTION_DETOUR_OR_CLEAR_LOCK = "com.genshinhelper.odin.action.DETOUR_OR_CLEAR_LOCK"
+        const val ACTION_START_AUTO_ROUTE = "com.genshinhelper.odin.action.START_AUTO_ROUTE"
+        const val ACTION_IMPORT_ROUTE_JSON = "com.genshinhelper.odin.action.IMPORT_ROUTE_JSON"
+        const val ACTION_STOP_ROUTE = "com.genshinhelper.odin.action.STOP_ROUTE"
+        const val ACTION_PREV_ROUTE_STOP = "com.genshinhelper.odin.action.PREV_ROUTE_STOP"
+        const val ACTION_NEXT_ROUTE_STOP = "com.genshinhelper.odin.action.NEXT_ROUTE_STOP"
         const val ACTION_CLOUD_PULL = "com.genshinhelper.odin.action.CLOUD_PULL"
+        const val ACTION_PROFILE_SWITCHED = "com.genshinhelper.odin.action.PROFILE_SWITCHED"
         const val ACTION_REFRESH_FILTER = "com.genshinhelper.odin.action.REFRESH_FILTER"
         const val ACTION_SAVE_SNAPSHOT = "com.genshinhelper.odin.action.SAVE_SNAPSHOT"
 
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"
+        const val EXTRA_ROUTE_JSON = "extra_route_json"
 
         fun createStartIntent(context: Context, resultCode: Int, data: Intent): Intent {
             return Intent(context, ScreenCaptureService::class.java).apply {

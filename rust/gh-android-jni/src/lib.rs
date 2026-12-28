@@ -1,7 +1,9 @@
 //! JNI entrypoints for `com.genshinhelper.odin.cv.NativeCvBridge` (`libgenshin_cv.so`).
 
 mod android_bitmap;
+mod full_map_sync;
 mod map_guide_bridge;
+mod route_bridge;
 mod tracker_bridge;
 
 use gh_net::hd_assets::HoyolabHdTileProvider;
@@ -459,6 +461,279 @@ pub extern "system" fn Java_com_genshinhelper_odin_cv_NativeCvBridge_nativeGetPi
         Ok(arr) => arr.into_raw(),
         Err(_) => std::ptr::null_mut(),
     }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_genshinhelper_odin_cv_NativeCvBridge_nativeTryFullMapAnchor(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    bitmap: JObject<'_>,
+    timestamp_sec: jdouble,
+) -> jstring {
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = (&bitmap, timestamp_sec);
+        return to_jstring(&env, r#"{"map_open":false,"anchored":false}"#);
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        let raw_env = env.get_raw() as *mut std::ffi::c_void;
+        let raw_bmp = bitmap.as_raw() as *mut std::ffi::c_void;
+
+        let locked = match unsafe { android_bitmap::LockedAndroidBitmap::lock(raw_env, raw_bmp) } {
+            Ok(l) => l,
+            Err(err) => {
+                android_log::error(&format!("nativeTryFullMapAnchor: {err}"));
+                return to_jstring(&env, r#"{"map_open":false,"anchored":false}"#);
+            }
+        };
+
+        let json_out = {
+            let mut guard = match session_mutex().lock() {
+                Ok(g) => g,
+                Err(_) => {
+                    android_log::error("nativeTryFullMapAnchor: session mutex poisoned");
+                    return to_jstring(&env, r#"{"map_open":false,"anchored":false}"#);
+                }
+            };
+            let Some(session) = guard.as_mut() else {
+                return to_jstring(&env, r#"{"map_open":false,"anchored":false}"#);
+            };
+
+            match session.try_full_map_anchor_rgba(
+                locked.info.width,
+                locked.info.height,
+                locked.info.stride as usize,
+                locked.as_bytes(),
+                timestamp_sec,
+            ) {
+                Ok(snap) => {
+                    if snap.anchored {
+                        android_log::info(&format!(
+                            "M_MAP_ANCHOR map={:?} x={:?} y={:?} ug={} floor={} slider={:.3}/{:.3}x{:.2}",
+                            snap.map_id,
+                            snap.world_x,
+                            snap.world_y,
+                            snap.is_underground,
+                            snap.floor_name,
+                            snap.slider_score,
+                            snap.slider_ccoeff,
+                            snap.slider_scale
+                        ));
+                    }
+                    serde_json::to_string(&snap)
+                        .unwrap_or_else(|_| r#"{"map_open":false,"anchored":false}"#.to_owned())
+                }
+                Err(err) => {
+                    android_log::error(&format!("nativeTryFullMapAnchor error: {err}"));
+                    r#"{"map_open":false,"anchored":false}"#.to_owned()
+                }
+            }
+        };
+
+        drop(locked);
+        to_jstring(&env, &json_out)
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_genshinhelper_odin_cv_NativeCvBridge_nativeFetchPinTips(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    pin_id: JString<'_>,
+    map_id: jint,
+) -> jstring {
+    let pid: String = match env.get_string(&pin_id) {
+        Ok(s) => s.into(),
+        Err(_) => return to_jstring(&env, "[]"),
+    };
+    let Some(mg) = clone_map_guide() else {
+        return to_jstring(&env, "[]");
+    };
+    let tips = mg.fetch_pin_tips(&pid, map_id);
+    let json = serde_json::to_string(&tips).unwrap_or_else(|_| "[]".to_owned());
+    to_jstring(&env, &json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_genshinhelper_odin_cv_NativeCvBridge_nativeFetchGuideImageByUrl(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    url: JString<'_>,
+) -> jbyteArray {
+    let url_str: String = match env.get_string(&url) {
+        Ok(s) => s.into(),
+        Err(_) => return std::ptr::null_mut(),
+    };
+    let Some(mg) = clone_map_guide() else {
+        return std::ptr::null_mut();
+    };
+    let Some(bytes) = mg.fetch_guide_image_by_url(&url_str) else {
+        return std::ptr::null_mut();
+    };
+    match env.byte_array_from_slice(&bytes) {
+        Ok(arr) => arr.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_genshinhelper_odin_cv_NativeCvBridge_nativeGetUndergroundOverlayMetaJson(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    map_id: jint,
+    world_x: jdouble,
+    world_y: jdouble,
+    floor_id: jint,
+) -> jstring {
+    let json = session_mutex()
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.as_ref().map(|s| {
+                let dto = s.get_underground_overlay_meta(map_id, world_x, world_y, floor_id);
+                serde_json::to_string(&dto).unwrap_or_else(|_| "{}".to_owned())
+            })
+        })
+        .unwrap_or_else(|| "{}".to_owned());
+    to_jstring(&env, &json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_genshinhelper_odin_cv_NativeCvBridge_nativeGetUndergroundOverlayPng(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    map_id: jint,
+    group_id: jint,
+    floor_id: jint,
+) -> jbyteArray {
+    let bytes = session_mutex().lock().ok().and_then(|g| {
+        g.as_ref()
+            .and_then(|s| s.get_underground_overlay_png(map_id, group_id, floor_id))
+    });
+    let Some(bytes) = bytes else {
+        return std::ptr::null_mut();
+    };
+    match env.byte_array_from_slice(&bytes) {
+        Ok(arr) => arr.into_raw(),
+        Err(_) => std::ptr::null_mut(),
+    }
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_genshinhelper_odin_cv_NativeCvBridge_nativeCycleUndergroundFloor(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) -> jstring {
+    let json = session_mutex()
+        .lock()
+        .ok()
+        .and_then(|mut g| {
+            g.as_mut().map(|s| {
+                let res = s.cycle_underground_floor();
+                serde_json::to_string(&res).unwrap_or_else(|_| "{}".to_owned())
+            })
+        })
+        .unwrap_or_else(|| r#"{"ok":false,"message":"Tracker not running"}"#.to_owned());
+    to_jstring(&env, &json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_genshinhelper_odin_cv_NativeCvBridge_nativeImportRouteJson(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    raw_json: JString<'_>,
+) -> jstring {
+    let raw: String = match env.get_string(&raw_json) {
+        Ok(s) => s.into(),
+        Err(_) => return to_jstring(&env, r#"{"ok":false,"error":"Invalid JSON string"}"#),
+    };
+    let dto = session_mutex()
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.as_ref()
+                .map(|s| route_bridge::import_route_json(&s.routes_dir, &raw, &s.maps_db))
+        })
+        .unwrap_or_else(|| route_bridge::AndroidRouteDto::err("Start Overlay first so map DB is loaded"));
+    let json = serde_json::to_string(&dto).unwrap_or_else(|_| r#"{"ok":false}"#.to_owned());
+    to_jstring(&env, &json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_genshinhelper_odin_cv_NativeCvBridge_nativeGenerateAutoRoute(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    map_id: jint,
+    filter_key: JString<'_>,
+    start_x: jdouble,
+    start_y: jdouble,
+    max_stops: jint,
+    exclude_ids_csv: JString<'_>,
+) -> jstring {
+    let filter: String = env.get_string(&filter_key).map(Into::into).unwrap_or_default();
+    let exclude: String = env
+        .get_string(&exclude_ids_csv)
+        .map(Into::into)
+        .unwrap_or_default();
+    let dto = session_mutex()
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.as_ref().map(|s| {
+                route_bridge::generate_auto_route(
+                    &s.routes_dir,
+                    &s.map_guide,
+                    &s.maps_db,
+                    map_id,
+                    &filter,
+                    start_x,
+                    start_y,
+                    max_stops.clamp(5, 80) as usize,
+                    &exclude,
+                )
+            })
+        })
+        .unwrap_or_else(|| route_bridge::AndroidRouteDto::err("Start Overlay first so pins are loaded"));
+    let json = serde_json::to_string(&dto).unwrap_or_else(|_| r#"{"ok":false}"#.to_owned());
+    to_jstring(&env, &json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_genshinhelper_odin_cv_NativeCvBridge_nativeListSavedRoutes(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+) -> jstring {
+    let list = session_mutex()
+        .lock()
+        .ok()
+        .and_then(|g| g.as_ref().map(|s| route_bridge::list_routes_dto(&s.routes_dir)))
+        .unwrap_or_default();
+    let json = serde_json::to_string(&list).unwrap_or_else(|_| "[]".to_owned());
+    to_jstring(&env, &json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_genshinhelper_odin_cv_NativeCvBridge_nativeLoadSavedRoute(
+    mut env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    filename: JString<'_>,
+) -> jstring {
+    let fname: String = match env.get_string(&filename) {
+        Ok(s) => s.into(),
+        Err(_) => return to_jstring(&env, r#"{"ok":false,"error":"Invalid filename"}"#),
+    };
+    let dto = session_mutex()
+        .lock()
+        .ok()
+        .and_then(|g| {
+            g.as_ref()
+                .map(|s| route_bridge::load_route_dto(&s.routes_dir, &fname, &s.maps_db))
+        })
+        .unwrap_or_else(|| route_bridge::AndroidRouteDto::err("Start Overlay first"));
+    let json = serde_json::to_string(&dto).unwrap_or_else(|_| r#"{"ok":false}"#.to_owned());
+    to_jstring(&env, &json)
 }
 
 #[unsafe(no_mangle)]

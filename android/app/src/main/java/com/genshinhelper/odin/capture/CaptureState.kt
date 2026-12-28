@@ -29,6 +29,7 @@ object CaptureState {
 
     val syncStatusText = AtomicReference("Not checked")
     val pinSyncStatusText = AtomicReference("Waypoints ready (sync pins for chests/oculi)")
+    val routeStatusText = AtomicReference("No active farming route")
     val config = AtomicReference(CropConfig())
     val stats = AtomicReference(CaptureStats())
     val latestCropBitmap = AtomicReference<Bitmap?>(null)

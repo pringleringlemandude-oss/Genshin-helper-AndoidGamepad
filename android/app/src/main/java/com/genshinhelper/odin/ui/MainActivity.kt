@@ -23,6 +23,8 @@ import android.widget.Toast
 import com.genshinhelper.odin.capture.CaptureState
 import com.genshinhelper.odin.capture.CropConfig
 import com.genshinhelper.odin.capture.ScreenCaptureService
+import com.genshinhelper.odin.cloud.AccountProfile
+import com.genshinhelper.odin.cloud.AccountProfileStore
 import com.genshinhelper.odin.cloud.HoYoLabCloudSync
 import com.genshinhelper.odin.cv.NativeCvBridge
 import com.genshinhelper.odin.input.HotkeyConfig
@@ -56,6 +58,8 @@ class MainActivity : Activity() {
     private lateinit var cloudLoginButton: Button
     private lateinit var cloudSyncNowButton: Button
     private lateinit var cloudSignOutButton: Button
+    private lateinit var profileMainButton: Button
+    private lateinit var profileAltButton: Button
     private lateinit var clearDoneButton: Button
     private lateinit var bindM1Button: Button
     private lateinit var bindM2Button: Button
@@ -63,8 +67,14 @@ class MainActivity : Activity() {
     private lateinit var upstreamChordsCheck: CheckBox
     private lateinit var smallMapCheck: CheckBox
     private lateinit var miniGuideCheck: CheckBox
+    private lateinit var compassBarCheck: CheckBox
     private lateinit var autoHideCheck: CheckBox
+    private lateinit var autoSyncFullMapCheck: CheckBox
     private lateinit var debugCropCheck: CheckBox
+    private lateinit var routeStatusText: TextView
+    private lateinit var autoRouteButton: Button
+    private lateinit var importRouteButton: Button
+    private lateinit var stopRouteButton: Button
     private lateinit var xValueText: TextView
     private lateinit var yValueText: TextView
     private lateinit var sizeValueText: TextView
@@ -209,7 +219,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "Genshin Helper — Odin 2 Pro (v0.5.4)"
+            text = "Genshin Helper — Odin 2 Pro (v0.6.5)"
             textSize = 18f
             setTextColor(Color.rgb(245, 224, 175))
         }
@@ -301,29 +311,51 @@ class MainActivity : Activity() {
             textSize = 11.5f
             setTextColor(Color.rgb(225, 232, 245))
             isChecked = config.showMiniGuide
-            setPadding(12, 0, 0, 0)
+            setPadding(10, 0, 0, 0)
             setOnCheckedChangeListener { _, checked ->
                 updateConfig(config.copy(showMiniGuide = checked))
                 notifyOverlayConfigChanged()
             }
         }
+        compassBarCheck = CheckBox(this).apply {
+            text = "360° Compass"
+            textSize = 11.5f
+            setTextColor(Color.rgb(130, 235, 255))
+            isChecked = config.showCompassBar
+            setPadding(10, 0, 0, 0)
+            setOnCheckedChangeListener { _, checked ->
+                updateConfig(config.copy(showCompassBar = checked))
+                notifyOverlayConfigChanged()
+            }
+        }
         autoHideCheck = CheckBox(this).apply {
-            text = "Auto-Hide Cutscenes"
+            text = "Auto-Hide"
             textSize = 11.5f
             setTextColor(Color.rgb(225, 232, 245))
             isChecked = config.autoHideInCutscenes
-            setPadding(12, 0, 0, 0)
+            setPadding(10, 0, 0, 0)
             setOnCheckedChangeListener { _, checked ->
                 updateConfig(config.copy(autoHideInCutscenes = checked))
                 notifyOverlayConfigChanged()
             }
         }
+        autoSyncFullMapCheck = CheckBox(this).apply {
+            text = "Full-Map Sync"
+            textSize = 11.5f
+            setTextColor(Color.rgb(155, 240, 185))
+            isChecked = config.autoSyncFullMap
+            setPadding(10, 0, 0, 0)
+            setOnCheckedChangeListener { _, checked ->
+                updateConfig(config.copy(autoSyncFullMap = checked))
+                notifyOverlayConfigChanged()
+            }
+        }
         debugCropCheck = CheckBox(this).apply {
-            text = "Debug Crop"
+            text = "Debug"
             textSize = 11.5f
             setTextColor(Color.rgb(175, 190, 210))
             isChecked = config.showDebugCropOverlay
-            setPadding(12, 0, 0, 0)
+            setPadding(10, 0, 0, 0)
             setOnCheckedChangeListener { _, checked ->
                 updateConfig(config.copy(showDebugCropOverlay = checked))
                 notifyOverlayConfigChanged()
@@ -331,7 +363,9 @@ class MainActivity : Activity() {
         }
         toggleRow.addView(smallMapCheck)
         toggleRow.addView(miniGuideCheck)
+        toggleRow.addView(compassBarCheck)
         toggleRow.addView(autoHideCheck)
+        toggleRow.addView(autoSyncFullMapCheck)
         toggleRow.addView(debugCropCheck)
         leftCol.addView(toggleRow)
 
@@ -354,6 +388,17 @@ class MainActivity : Activity() {
         }
         cloudBox.addView(cloudStatusText)
 
+        // 1-Tap Account Profile Switcher (Main vs Alt — separate HoYoLAB cookies & local pins!)
+        val profileRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            setPadding(0, 0, 0, 4)
+        }
+        profileMainButton = makeButton("Main") { switchAccountProfile(AccountProfile.MAIN) }
+        profileAltButton = makeButton("Alt") { switchAccountProfile(AccountProfile.ALT) }
+        profileRow.addView(profileMainButton)
+        profileRow.addView(profileAltButton)
+        cloudBox.addView(profileRow)
+
         val cloudRow = LinearLayout(this).apply {
             orientation = LinearLayout.HORIZONTAL
         }
@@ -373,6 +418,62 @@ class MainActivity : Activity() {
         cloudRow.addView(cloudSignOutButton)
         cloudBox.addView(cloudRow)
         leftCol.addView(cloudBox)
+
+        // Farming Routes card (1-click TSP Auto-Route + PC .ghroute.json import)
+        val routeBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(20, 34, 42))
+            setPadding(10, 8, 10, 8)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                setMargins(0, 2, 0, 6)
+            }
+        }
+        routeStatusText = TextView(this).apply {
+            textSize = 11.5f
+            setTextColor(Color.rgb(130, 235, 255))
+            setPadding(0, 0, 0, 4)
+        }
+        routeBox.addView(routeStatusText)
+        val routeRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+        }
+        autoRouteButton = makeButton("Auto-Route Nearby") {
+            if (!CaptureState.isRunning.get()) {
+                Toast.makeText(this, "Tap 'Start Overlay' first!", Toast.LENGTH_SHORT).show()
+            } else {
+                startService(
+                    Intent(this, ScreenCaptureService::class.java)
+                        .setAction(ScreenCaptureService.ACTION_START_AUTO_ROUTE),
+                )
+            }
+        }
+        importRouteButton = makeButton("Import .ghroute.json") {
+            if (!CaptureState.isRunning.get()) {
+                Toast.makeText(this, "Tap 'Start Overlay' first!", Toast.LENGTH_SHORT).show()
+            } else {
+                val pick = Intent(Intent.ACTION_OPEN_DOCUMENT).apply {
+                    addCategory(Intent.CATEGORY_OPENABLE)
+                    type = "*/*"
+                }
+                startActivityForResult(pick, REQ_IMPORT_ROUTE)
+            }
+        }
+        stopRouteButton = makeButton("Stop Route") {
+            if (CaptureState.isRunning.get()) {
+                startService(
+                    Intent(this, ScreenCaptureService::class.java)
+                        .setAction(ScreenCaptureService.ACTION_STOP_ROUTE),
+                )
+            }
+        }
+        routeRow.addView(autoRouteButton)
+        routeRow.addView(importRouteButton)
+        routeRow.addView(stopRouteButton)
+        routeBox.addView(routeRow)
+        leftCol.addView(routeBox)
 
         // Odin 2 Pro M1/M2 Back Buttons card
         val hotkeyBox = LinearLayout(this).apply {
@@ -420,8 +521,8 @@ class MainActivity : Activity() {
         hotkeyBox.addView(hkRow)
 
         upstreamChordsCheck = CheckBox(this).apply {
-            text = "Upstream Gamepad Chords: R3+X Mark · R3+B Undo · R3+RB Next · R3+Y Guide · L3+RB Map · L3+LB Hide"
-            textSize = 10.5f
+            text = "Gamepad Chords (No Y/Burst!): R3+X Mark · R3+B Undo · R3+RB Next · R3+LB Lock · R3+A Tip · L3+A Floor · L3+B Guide · L3+X Detour · L3+RB Map · L3+LB Hide"
+            textSize = 10f
             setTextColor(Color.rgb(210, 225, 245))
             isChecked = HotkeyConfig.upstreamChordsEnabled.get()
             setPadding(0, 4, 0, 0)
@@ -575,6 +676,24 @@ class MainActivity : Activity() {
         }
     }
 
+    private fun switchAccountProfile(profile: AccountProfile) {
+        if (AccountProfileStore.active(this) == profile) return
+        AccountProfileStore.setActive(this, profile)
+        collectedStore.reloadFromDisk()
+        if (CaptureState.isRunning.get()) {
+            startService(
+                Intent(this, ScreenCaptureService::class.java)
+                    .setAction(ScreenCaptureService.ACTION_PROFILE_SWITCHED),
+            )
+        }
+        Toast.makeText(
+            this,
+            "Switched to ${profile.label} profile (${collectedStore.count()} marked pins)",
+            Toast.LENGTH_SHORT,
+        ).show()
+        refreshUi()
+    }
+
     private fun notifyOverlayConfigChanged() {
         if (CaptureState.isRunning.get()) {
             startService(
@@ -689,17 +808,35 @@ class MainActivity : Activity() {
         )
         pinDataText.text = "Pins: ${CaptureState.pinSyncStatusText.get()}"
 
-        // HoYoLAB Cloud Sync status
-        val signedIn = HoYoLabCloudSync.isSignedIn(this)
+        // HoYoLAB Cloud Sync + Main / Alt Profile Switcher status
+        val activeProfile = AccountProfileStore.active(this)
+        val mainSigned = HoYoLabCloudSync.isSignedIn(this, AccountProfile.MAIN)
+        val altSigned = HoYoLabCloudSync.isSignedIn(this, AccountProfile.ALT)
+        profileMainButton.text = buildString {
+            append(if (activeProfile == AccountProfile.MAIN) "● Main" else "○ Main")
+            if (mainSigned) append(" (${HoYoLabCloudSync.uidHint(this@MainActivity, AccountProfile.MAIN)})")
+        }
+        profileAltButton.text = buildString {
+            append(if (activeProfile == AccountProfile.ALT) "● Alt" else "○ Alt")
+            if (altSigned) append(" (${HoYoLabCloudSync.uidHint(this@MainActivity, AccountProfile.ALT)})")
+        }
+        profileMainButton.setTextColor(
+            if (activeProfile == AccountProfile.MAIN) Color.rgb(120, 250, 165) else Color.rgb(185, 195, 215),
+        )
+        profileAltButton.setTextColor(
+            if (activeProfile == AccountProfile.ALT) Color.rgb(120, 250, 165) else Color.rgb(185, 195, 215),
+        )
+
+        val signedIn = HoYoLabCloudSync.isSignedIn(this, activeProfile)
         cloudStatusText.text = if (signedIn) {
-            "HoYoLAB Cloud (ON): ${HoYoLabCloudSync.lastSyncText(this)}"
+            "[${activeProfile.label}] HoYoLAB Cloud (ON): ${HoYoLabCloudSync.lastSyncText(this, activeProfile)}"
         } else {
-            "HoYoLAB Cloud (OFF): Local marks only — sign in to sync with PC"
+            "[${activeProfile.label}] HoYoLAB Cloud (OFF): Local marks only — sign in to sync ${activeProfile.label} with PC"
         }
         cloudStatusText.setTextColor(
             if (signedIn) Color.rgb(120, 235, 160) else Color.rgb(252, 211, 77),
         )
-        cloudLoginButton.text = if (signedIn) "Re-Sign HoYoLAB" else "Sign in to HoYoLAB"
+        cloudLoginButton.text = if (signedIn) "Re-Sign ${activeProfile.label}" else "Sign in (${activeProfile.label})"
         cloudSyncNowButton.isEnabled = signedIn
         cloudSignOutButton.isEnabled = signedIn
 
@@ -737,6 +874,7 @@ class MainActivity : Activity() {
 
         coordsText.text = pose?.formatCompact()
             ?: "Live Coords: Waiting for Genshin minimap..."
+        routeStatusText.text = "Route: ${CaptureState.routeStatusText.get()}"
 
         collectedStore.reloadFromDisk()
         clearDoneButton.text = "Clear Collected (${collectedStore.count()})"
@@ -814,6 +952,22 @@ class MainActivity : Activity() {
                 )
             }
             refreshUi()
+        } else if (requestCode == REQ_IMPORT_ROUTE && resultCode == RESULT_OK) {
+            val uri = data?.data
+            if (uri != null && CaptureState.isRunning.get()) {
+                try {
+                    val raw = contentResolver.openInputStream(uri)?.bufferedReader()?.use { it.readText() }
+                    if (!raw.isNullOrBlank()) {
+                        startService(
+                            Intent(this, ScreenCaptureService::class.java)
+                                .setAction(ScreenCaptureService.ACTION_IMPORT_ROUTE_JSON)
+                                .putExtra(ScreenCaptureService.EXTRA_ROUTE_JSON, raw),
+                        )
+                    }
+                } catch (t: Throwable) {
+                    Toast.makeText(this, "Could not read route file: ${t.message}", Toast.LENGTH_LONG).show()
+                }
+            }
         }
     }
 
@@ -822,5 +976,6 @@ class MainActivity : Activity() {
         private const val REQ_NOTIFICATIONS = 1002
         private const val REQ_HOYOLAB_LOGIN = 1003
         private const val REQ_PIN_PICKER = 1004
+        private const val REQ_IMPORT_ROUTE = 1005
     }
 }

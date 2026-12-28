@@ -93,6 +93,89 @@ data class PinGuideInfo(
     val lang: String,
 )
 
+data class GuideTip(
+    val index: Int,
+    val total: Int,
+    val author: String,
+    val text: String,
+    val imageUrl: String,
+)
+
+data class UndergroundOverlayMeta(
+    val hasOverlay: Boolean,
+    val mapId: Int,
+    val groupId: Int,
+    val floorId: Int,
+    val floorShort: String,
+    val floorName: String,
+    val lx: Double,
+    val rx: Double,
+    val ly: Double,
+    val ry: Double,
+    val overlappingCount: Int,
+    val manualLocked: Boolean,
+)
+
+data class FloorCycleResult(
+    val ok: Boolean,
+    val mode: String,
+    val isUnderground: Boolean,
+    val floorId: Int?,
+    val floorName: String,
+    val totalFloors: Int,
+    val message: String,
+)
+
+data class RouteStop(
+    val id: String,
+    val name: String,
+    val x: Double,
+    val y: Double,
+    val kind: String,
+    val labelId: Int,
+    val floorId: Int?,
+    val floorName: String,
+    val isUnderground: Boolean,
+    val note: String,
+    val imgUrl: String,
+    val sectionIdx: Int,
+    val sectionName: String,
+    val sectionColor: String,
+)
+
+data class ActiveRoute(
+    val ok: Boolean,
+    val error: String?,
+    val filename: String?,
+    val title: String,
+    val mapId: Int,
+    val mapName: String,
+    val totalSections: Int,
+    val stops: List<RouteStop>,
+)
+
+data class FullMapSyncResult(
+    val mapOpen: Boolean,
+    val anchored: Boolean,
+    val alreadySynced: Boolean,
+    val mapId: Int?,
+    val mapName: String?,
+    val worldX: Double,
+    val worldY: Double,
+    val heading: Double,
+    val isUnderground: Boolean,
+    val floorId: Int?,
+    val floorName: String,
+    val sliderScore: Double,
+    val sliderCcoeff: Double,
+    val sliderScale: Double,
+    val ratioT: Double,
+    val arrowDetected: Boolean,
+    val candidatesCount: Int,
+    val reason: String?,
+    val cvMs: Double,
+)
+
 /**
  * JNI bridge to the pure-Rust `libgenshin_cv.so` library.
  *
@@ -277,6 +360,191 @@ object NativeCvBridge {
         }
     }
 
+    fun tryFullMapAnchorAndParse(bitmap: Bitmap, timestampSec: Double): FullMapSyncResult {
+        val t0 = System.nanoTime()
+        val raw = try {
+            nativeTryFullMapAnchor(bitmap, timestampSec)
+        } catch (_: Throwable) {
+            "{}"
+        }
+        val cvMs = (System.nanoTime() - t0) / 1_000_000.0
+        return try {
+            val o = JSONObject(raw)
+            FullMapSyncResult(
+                mapOpen = o.optBoolean("map_open", false),
+                anchored = o.optBoolean("anchored", false),
+                alreadySynced = o.optBoolean("already_synced", false),
+                mapId = if (o.isNull("map_id")) null else o.optInt("map_id"),
+                mapName = if (o.isNull("map_name")) null else o.optString("map_name"),
+                worldX = if (o.isNull("world_x")) Double.NaN else o.optDouble("world_x", Double.NaN),
+                worldY = if (o.isNull("world_y")) Double.NaN else o.optDouble("world_y", Double.NaN),
+                heading = if (o.isNull("heading")) Double.NaN else o.optDouble("heading", Double.NaN),
+                isUnderground = o.optBoolean("is_underground", false),
+                floorId = if (o.isNull("floor_id")) null else o.optInt("floor_id"),
+                floorName = o.optString("floor_name", "G"),
+                sliderScore = o.optDouble("slider_score", 0.0),
+                sliderCcoeff = o.optDouble("slider_ccoeff", 0.0),
+                sliderScale = o.optDouble("slider_scale", 0.0),
+                ratioT = if (o.isNull("ratio_t")) Double.NaN else o.optDouble("ratio_t", Double.NaN),
+                arrowDetected = o.optBoolean("arrow_detected", false),
+                candidatesCount = o.optInt("candidates_count", 0),
+                reason = if (o.isNull("reason")) null else o.optString("reason"),
+                cvMs = cvMs,
+            )
+        } catch (_: Throwable) {
+            FullMapSyncResult(
+                mapOpen = false,
+                anchored = false,
+                alreadySynced = false,
+                mapId = null,
+                mapName = null,
+                worldX = Double.NaN,
+                worldY = Double.NaN,
+                heading = Double.NaN,
+                isUnderground = false,
+                floorId = null,
+                floorName = "G",
+                sliderScore = 0.0,
+                sliderCcoeff = 0.0,
+                sliderScale = 0.0,
+                ratioT = Double.NaN,
+                arrowDetected = false,
+                candidatesCount = 0,
+                reason = "parse_error",
+                cvMs = cvMs,
+            )
+        }
+    }
+
+    fun fetchPinTips(pinId: String, mapId: Int): List<GuideTip> {
+        if (!isLoaded) return emptyList()
+        return try {
+            val raw = nativeFetchPinTips(pinId, mapId)
+            val arr = JSONArray(raw)
+            val out = ArrayList<GuideTip>(arr.length())
+            for (i in 0 until arr.length()) {
+                val o = arr.getJSONObject(i)
+                out.add(
+                    GuideTip(
+                        index = o.optInt("index", i + 1),
+                        total = o.optInt("total", arr.length()),
+                        author = o.optString("author", "HoYoLAB"),
+                        text = o.optString("text", ""),
+                        imageUrl = o.optString("image_url", ""),
+                    ),
+                )
+            }
+            out
+        } catch (_: Throwable) {
+            emptyList()
+        }
+    }
+
+    fun getUndergroundOverlayMeta(mapId: Int, worldX: Double, worldY: Double, floorId: Int): UndergroundOverlayMeta? {
+        if (!isLoaded) return null
+        return try {
+            val raw = nativeGetUndergroundOverlayMetaJson(mapId, worldX, worldY, floorId)
+            val o = JSONObject(raw)
+            if (!o.has("has_overlay")) return null
+            UndergroundOverlayMeta(
+                hasOverlay = o.optBoolean("has_overlay", false),
+                mapId = o.optInt("map_id", mapId),
+                groupId = o.optInt("group_id", 0),
+                floorId = o.optInt("floor_id", 0),
+                floorShort = o.optString("floor_short", "G"),
+                floorName = o.optString("floor_name", "Surface"),
+                lx = o.optDouble("lx", 0.0),
+                rx = o.optDouble("rx", 0.0),
+                ly = o.optDouble("ly", 0.0),
+                ry = o.optDouble("ry", 0.0),
+                overlappingCount = o.optInt("overlapping_count", 0),
+                manualLocked = o.optBoolean("manual_locked", false),
+            )
+        } catch (_: Throwable) {
+            null
+        }
+    }
+
+    fun cycleUndergroundFloor(): FloorCycleResult {
+        if (!isLoaded) {
+            return FloorCycleResult(false, "none", false, null, "G", 0, "Native lib not loaded")
+        }
+        return try {
+            val o = JSONObject(nativeCycleUndergroundFloor())
+            FloorCycleResult(
+                ok = o.optBoolean("ok", false),
+                mode = o.optString("mode", "auto"),
+                isUnderground = o.optBoolean("is_underground", false),
+                floorId = if (o.isNull("floor_id")) null else o.optInt("floor_id"),
+                floorName = o.optString("floor_name", "G"),
+                totalFloors = o.optInt("total_floors", 0),
+                message = o.optString("message", ""),
+            )
+        } catch (t: Throwable) {
+            FloorCycleResult(false, "none", false, null, "G", 0, "Error: ${t.message}")
+        }
+    }
+
+    fun importRouteJson(rawJson: String): ActiveRoute {
+        if (!isLoaded) return ActiveRoute(false, "Native lib not loaded", null, "", 2, "", 0, emptyList())
+        return parseActiveRoute(nativeImportRouteJson(rawJson))
+    }
+
+    fun generateAutoRoute(
+        mapId: Int,
+        filterKey: String,
+        startX: Double,
+        startY: Double,
+        maxStops: Int,
+        excludeIdsCsv: String,
+    ): ActiveRoute {
+        if (!isLoaded) return ActiveRoute(false, "Native lib not loaded", null, "", mapId, "", 0, emptyList())
+        return parseActiveRoute(
+            nativeGenerateAutoRoute(mapId, filterKey, startX, startY, maxStops, excludeIdsCsv),
+        )
+    }
+
+    private fun parseActiveRoute(raw: String): ActiveRoute {
+        return try {
+            val o = JSONObject(raw)
+            val stopsArr = o.optJSONArray("stops") ?: JSONArray()
+            val stops = ArrayList<RouteStop>(stopsArr.length())
+            for (i in 0 until stopsArr.length()) {
+                val s = stopsArr.getJSONObject(i)
+                stops.add(
+                    RouteStop(
+                        id = s.optString("id"),
+                        name = s.optString("name", "Stop #${i + 1}"),
+                        x = s.optDouble("x", 0.0),
+                        y = s.optDouble("y", 0.0),
+                        kind = s.optString("kind", "collectible"),
+                        labelId = s.optInt("label_id", 0),
+                        floorId = if (s.isNull("floor_id")) null else s.optInt("floor_id"),
+                        floorName = s.optString("floor_name", ""),
+                        isUnderground = s.optBoolean("is_underground", false),
+                        note = s.optString("note", ""),
+                        imgUrl = s.optString("img_url", ""),
+                        sectionIdx = s.optInt("section_idx", 0),
+                        sectionName = s.optString("section_name", ""),
+                        sectionColor = s.optString("section_color", "#fde047"),
+                    ),
+                )
+            }
+            ActiveRoute(
+                ok = o.optBoolean("ok", false),
+                error = if (o.isNull("error")) null else o.optString("error"),
+                filename = if (o.isNull("filename")) null else o.optString("filename"),
+                title = o.optString("title", "Route"),
+                mapId = o.optInt("map_id", 2),
+                mapName = o.optString("map_name", ""),
+                totalSections = o.optInt("total_sections", 1),
+                stops = stops,
+            )
+        } catch (t: Throwable) {
+            ActiveRoute(false, "Parse error: ${t.message}", null, "", 2, "", 0, emptyList())
+        }
+    }
+
     external fun nativeVersion(): String
 
     external fun nativeHasMapData(dataDir: String): Boolean
@@ -319,6 +587,38 @@ object NativeCvBridge {
     external fun nativeFetchPinGuide(pinId: String, mapId: Int): String
 
     external fun nativeGetPinGuideImage(pinId: String): ByteArray?
+
+    external fun nativeTryFullMapAnchor(bitmap: Bitmap, timestampSec: Double): String
+
+    external fun nativeFetchPinTips(pinId: String, mapId: Int): String
+
+    external fun nativeFetchGuideImageByUrl(url: String): ByteArray?
+
+    external fun nativeGetUndergroundOverlayMetaJson(
+        mapId: Int,
+        worldX: Double,
+        worldY: Double,
+        floorId: Int,
+    ): String
+
+    external fun nativeGetUndergroundOverlayPng(mapId: Int, groupId: Int, floorId: Int): ByteArray?
+
+    external fun nativeCycleUndergroundFloor(): String
+
+    external fun nativeImportRouteJson(rawJson: String): String
+
+    external fun nativeGenerateAutoRoute(
+        mapId: Int,
+        filterKey: String,
+        startX: Double,
+        startY: Double,
+        maxStops: Int,
+        excludeIdsCsv: String,
+    ): String
+
+    external fun nativeListSavedRoutes(): String
+
+    external fun nativeLoadSavedRoute(filename: String): String
 
     external fun nativeDestroyTracker()
 }

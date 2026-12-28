@@ -13,10 +13,12 @@ import android.graphics.RectF
 import android.util.LruCache
 import android.view.MotionEvent
 import android.view.View
+import com.genshinhelper.odin.cv.ActiveRoute
 import com.genshinhelper.odin.cv.MapMeta
 import com.genshinhelper.odin.cv.MapPin
 import com.genshinhelper.odin.cv.NativeCvBridge
 import com.genshinhelper.odin.cv.PoseResult
+import com.genshinhelper.odin.cv.UndergroundOverlayMeta
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.Executors
 import kotlin.math.atan2
@@ -45,6 +47,12 @@ class SmallMapView(
     private var mapMeta: MapMeta? = null
     private var pins: List<MapPin> = emptyList()
     private var selectedPinId: String? = null
+    private var ugOverlayMeta: UndergroundOverlayMeta? = null
+    private var activeRoute: ActiveRoute? = null
+    private var activeRouteIdx: Int = 0
+
+    private val ugBitmapCache = object : LruCache<String, Bitmap>(8) {}
+    private val inflightUg = ConcurrentHashMap.newKeySet<String>()
 
     /** Display scale in screen-pixels per HoYoLAB world-unit (default ~0.55 px/world-unit). */
     var worldScalePx: Float = 0.55f
@@ -68,6 +76,29 @@ class SmallMapView(
     private val bgPaint = Paint().apply {
         color = Color.rgb(18, 22, 32)
         style = Paint.Style.FILL
+    }
+    private val ugScrimPaint = Paint().apply {
+        color = Color.argb(128, 8, 12, 22)
+        style = Paint.Style.FILL
+    }
+    private val routeLinePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(225, 86, 224, 255)
+        style = Paint.Style.STROKE
+        strokeWidth = 3.2f
+        strokeCap = Paint.Cap.ROUND
+        strokeJoin = Paint.Join.ROUND
+    }
+    private val routeActiveSegPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.argb(245, 252, 211, 77)
+        style = Paint.Style.STROKE
+        strokeWidth = 4.2f
+        strokeCap = Paint.Cap.ROUND
+    }
+    private val routeStopTextPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+        color = Color.rgb(14, 18, 26)
+        textSize = 13f
+        isFakeBoldText = true
+        textAlign = Paint.Align.CENTER
     }
     private val tilePaint = Paint(Paint.FILTER_BITMAP_FLAG)
     private val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -149,11 +180,17 @@ class SmallMapView(
         nextMeta: MapMeta?,
         nextPins: List<MapPin>,
         nextSelectedPinId: String?,
+        nextUgOverlay: UndergroundOverlayMeta? = ugOverlayMeta,
+        nextRoute: ActiveRoute? = activeRoute,
+        nextRouteIdx: Int = activeRouteIdx,
     ) {
         pose = nextPose
         mapMeta = nextMeta
         pins = nextPins
         selectedPinId = nextSelectedPinId
+        ugOverlayMeta = nextUgOverlay
+        activeRoute = nextRoute
+        activeRouteIdx = nextRouteIdx
         postInvalidateOnAnimation()
     }
 
@@ -161,6 +198,8 @@ class SmallMapView(
         tileExecutor.shutdownNow()
         tileBitmapCache.evictAll()
         inflightTiles.clear()
+        ugBitmapCache.evictAll()
+        inflightUg.clear()
     }
 
     override fun onTouchEvent(event: MotionEvent): Boolean {
@@ -214,6 +253,18 @@ class SmallMapView(
         // 1. Draw HoYoLAB HD color tiles centered on player (p.x, p.y)
         drawMapTiles(canvas, meta, p.x, p.y, cx, cy, w, h)
 
+        // 1b. Draw Underground Cave Map Overlay PNG when underground
+        val ug = ugOverlayMeta
+        if (ug != null && ug.hasOverlay && ug.mapId == meta.mapId && ug.floorId > 0) {
+            drawUndergroundOverlay(canvas, ug, p.x, p.y, cx, cy, w, h)
+        }
+
+        // 1c. Draw Active Farming Route polyline + numbered stop circles
+        val route = activeRoute
+        if (route != null && route.stops.isNotEmpty() && route.mapId == meta.mapId) {
+            drawRouteOverlay(canvas, route, activeRouteIdx, p.x, p.y, cx, cy, w, h)
+        }
+
         // 2. Subtle range ring
         canvas.drawCircle(cx, cy, minOf(w, h) * 0.34f, ringPaint)
 
@@ -240,6 +291,9 @@ class SmallMapView(
             canvas.drawLine(cx, cy, selectedTarget.sx, selectedTarget.sy, targetLinePaint)
         } else if (selectedPinId != null) {
             val offEdge = pins.firstOrNull { it.id == selectedPinId }
+                ?: activeRoute?.stops?.getOrNull(activeRouteIdx)?.let { st ->
+                    MapPin(st.id, st.labelId, st.name, "route", st.x, st.y, 0.0, st.floorId, false)
+                }
             if (offEdge != null) {
                 val ang = atan2(offEdge.y - p.y, offEdge.x - p.x)
                 val edgeR = minOf(w, h) * 0.44f
@@ -257,6 +311,106 @@ class SmallMapView(
 
         canvas.restoreToCount(save)
         canvas.drawRoundRect(2f, 2f, w - 2f, h - 2f, 14f, 14f, borderPaint)
+    }
+
+    private fun drawUndergroundOverlay(
+        canvas: Canvas,
+        ug: UndergroundOverlayMeta,
+        worldX: Double,
+        worldY: Double,
+        cx: Float,
+        cy: Float,
+        w: Float,
+        h: Float,
+    ) {
+        canvas.drawRect(0f, 0f, w, h, ugScrimPaint)
+        val bmp = getOrRequestUgOverlay(ug.mapId, ug.groupId, ug.floorId) ?: return
+        val left = cx + ((ug.lx - worldX) * worldScalePx).toFloat()
+        val right = cx + ((ug.rx - worldX) * worldScalePx).toFloat()
+        val top = cy + ((ug.ly - worldY) * worldScalePx).toFloat()
+        val bottom = cy + ((ug.ry - worldY) * worldScalePx).toFloat()
+        if (right < 0f || left > w || bottom < 0f || top > h) return
+        srcRect.set(0, 0, bmp.width, bmp.height)
+        dstRect.set(left, top, right, bottom)
+        canvas.drawBitmap(bmp, srcRect, dstRect, tilePaint)
+    }
+
+    private fun getOrRequestUgOverlay(mapId: Int, groupId: Int, floorId: Int): Bitmap? {
+        val key = "$mapId:$groupId:$floorId"
+        ugBitmapCache.get(key)?.let { return it }
+        if (inflightUg.add(key)) {
+            tileExecutor.execute {
+                try {
+                    val bytes = NativeCvBridge.nativeGetUndergroundOverlayPng(mapId, groupId, floorId)
+                    if (bytes != null && bytes.isNotEmpty()) {
+                        val decoded = BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+                        if (decoded != null) {
+                            ugBitmapCache.put(key, decoded)
+                            postInvalidate()
+                        }
+                    }
+                } catch (_: Throwable) {
+                } finally {
+                    inflightUg.remove(key)
+                }
+            }
+        }
+        return null
+    }
+
+    private fun drawRouteOverlay(
+        canvas: Canvas,
+        route: ActiveRoute,
+        curIdx: Int,
+        worldX: Double,
+        worldY: Double,
+        cx: Float,
+        cy: Float,
+        w: Float,
+        h: Float,
+    ) {
+        val stops = route.stops
+        if (stops.isEmpty()) return
+        val startIdx = (curIdx - 2).coerceAtLeast(0)
+        val endIdx = (curIdx + 14).coerceAtMost(stops.lastIndex)
+
+        var prevSx = 0f
+        var prevSy = 0f
+        var hasPrev = false
+        for (i in startIdx..endIdx) {
+            val st = stops[i]
+            val sx = cx + ((st.x - worldX) * worldScalePx).toFloat()
+            val sy = cy + ((st.y - worldY) * worldScalePx).toFloat()
+            if (hasPrev && st.sectionIdx == stops[i - 1].sectionIdx) {
+                val segPaint = if (i == curIdx || i - 1 == curIdx) routeActiveSegPaint else routeLinePaint
+                canvas.drawLine(prevSx, prevSy, sx, sy, segPaint)
+            }
+            prevSx = sx
+            prevSy = sy
+            hasPrev = true
+        }
+
+        for (i in startIdx..endIdx) {
+            val st = stops[i]
+            val sx = cx + ((st.x - worldX) * worldScalePx).toFloat()
+            val sy = cy + ((st.y - worldY) * worldScalePx).toFloat()
+            if (sx < -16f || sx > w + 16f || sy < -16f || sy > h + 16f) continue
+            val isCur = i == curIdx
+            val done = collectedStore.isCollected(st.id) || i < curIdx
+            pinFillPaint.color = when {
+                isCur -> Color.rgb(252, 211, 77)
+                done -> Color.argb(110, 120, 225, 160)
+                st.kind == "teleport" -> Color.rgb(96, 226, 255)
+                else -> Color.rgb(245, 224, 175)
+            }
+            val r = if (isCur) 10.5f else 8.5f
+            canvas.drawCircle(sx, sy, r, pinFillPaint)
+            canvas.drawCircle(sx, sy, r, pinStrokePaint)
+            if (isCur) {
+                canvas.drawCircle(sx, sy, 14.5f, selectedRingPaint)
+            }
+            canvas.drawText((i + 1).toString(), sx, sy + 4.5f, routeStopTextPaint)
+        }
     }
 
     private fun drawMapTiles(

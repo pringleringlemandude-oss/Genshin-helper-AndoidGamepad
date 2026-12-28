@@ -15,6 +15,7 @@ import android.widget.Button
 import android.widget.LinearLayout
 import android.widget.TextView
 import android.widget.Toast
+import com.genshinhelper.odin.cloud.AccountProfileStore
 import com.genshinhelper.odin.cloud.HoYoLabCloudSync
 import com.genshinhelper.odin.overlay.CollectedPinsStore
 import kotlin.concurrent.thread
@@ -51,8 +52,13 @@ class HoYoLabLoginActivity : Activity() {
             setPadding(14, 8, 14, 8)
         }
 
+        val activeProfile = AccountProfileStore.active(this)
+        // Clear WebView cookies before opening login so signing into Alt never auto-reuses Main's
+        // browser session (saved sessions remain safely isolated in SharedPreferences!).
+        HoYoLabCloudSync.clearWebViewCookies()
+
         statusTv = TextView(this).apply {
-            text = "1. Log in to HoYoLAB below  2. Tap 'Verify & Save Login'"
+            text = "[${activeProfile.label} Profile] 1. Log in to HoYoLAB below  2. Tap 'Verify & Save Login'"
             textSize = 12.5f
             setTextColor(Color.rgb(245, 224, 175))
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)

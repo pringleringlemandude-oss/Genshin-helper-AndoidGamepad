@@ -19,12 +19,16 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.genshinhelper.odin.capture.CaptureState
+import com.genshinhelper.odin.capture.SessionLogger
+import com.genshinhelper.odin.cloud.AccountProfileStore
 import com.genshinhelper.odin.cloud.HoYoLabCloudSync
+import com.genshinhelper.odin.cv.GuideTip
 import com.genshinhelper.odin.cv.MapMeta
 import com.genshinhelper.odin.cv.MapPin
 import com.genshinhelper.odin.cv.NativeCvBridge
 import com.genshinhelper.odin.cv.PinGuideInfo
 import com.genshinhelper.odin.cv.PoseResult
+import com.genshinhelper.odin.cv.UndergroundOverlayMeta
 import java.util.concurrent.Executors
 import kotlin.math.abs
 import kotlin.math.atan2
@@ -75,25 +79,44 @@ class OverlayManager(private val context: Context) {
     private var guideNotesText: TextView? = null
     private var guideImageView: ImageView? = null
     private var guideDoneBtn: Button? = null
+    private var guideTipBtn: Button? = null
+    private var guideLockBtn: Button? = null
     private var guideWidthPx: Int = prefs.getInt(KEY_GUIDE_W, DEFAULT_GUIDE_W).coerceIn(MIN_GUIDE_W, MAX_GUIDE_W)
     private var guideBodyHeightPx: Int = prefs.getInt(KEY_GUIDE_BODY_H, DEFAULT_GUIDE_BODY_H).coerceIn(MIN_GUIDE_BODY_H, MAX_GUIDE_BODY_H)
 
+    // Window 4: Compact 360° Directional Compass Bar (Mini-HUD)
+    private var compassRoot: CompassBarView? = null
+    private var compassParams: WindowManager.LayoutParams? = null
+
     // Live state
+    private val routeManager = RouteManager(collectedStore)
     private var overlaysVisible: Boolean = true
     private var autoHiddenForCutscene: Boolean = false
+    private var autoHiddenForDomain: Boolean = false
     private var manualOverrideAutoHide: Boolean = false
     private var gateRejectStreak: Int = 0
+    private var lostSinceMs: Long = 0L
+    private var domainDarkSinceMs: Long = 0L
     private var guideBodyExpanded: Boolean = true
     private var latestPose: PoseResult? = null
     private var cachedMapId: Int = -1
     private var cachedMapMeta: MapMeta? = null
+    private var cachedUgOverlay: UndergroundOverlayMeta? = null
+    private var manualFloorLocked: Boolean = false
+    private var lastUgQueryMs: Long = 0L
     private var nearbyPins: List<MapPin> = emptyList()
     private var selectedPin: MapPin? = null
+    private var lockedPinId: String? = null
+    private var lockCycleVisited = HashSet<String>()
     private var lastMarkedPin: MapPin? = null
     private var lastLoadedGuidePinId: String? = null
+    private var activeTips: List<GuideTip> = emptyList()
+    private var activeTipIdx: Int = 0
     private var lastPinQueryMs: Long = 0L
     private var flashUntilMs: Long = 0L
     private var flashBanner: String? = null
+    private var handleFlashUntilMs: Long = 0L
+    private var handleFlashText: String? = null
 
     private fun screenSize(): Pair<Int, Int> {
         val bounds = wm.maximumWindowMetrics.bounds
@@ -105,7 +128,7 @@ class OverlayManager(private val context: Context) {
         val canDraw = Settings.canDrawOverlays(context)
         val shouldAttach = CaptureState.isRunning.get() &&
             canDraw &&
-            (cfg.showSmallMap || cfg.showMiniGuide)
+            (cfg.showSmallMap || cfg.showMiniGuide || cfg.showCompassBar)
 
         if (!shouldAttach) {
             detachAll()
@@ -117,10 +140,15 @@ class OverlayManager(private val context: Context) {
         if (!cfg.showSmallMap && mapRoot != null) detachSmallMapWindow()
         if (cfg.showMiniGuide && guideRoot == null) attachMiniGuideWindow()
         if (!cfg.showMiniGuide && guideRoot != null) detachMiniGuideWindow()
+        if (cfg.showCompassBar && compassRoot == null) attachCompassWindow()
+        if (!cfg.showCompassBar && compassRoot != null) detachCompassWindow()
 
         if (!cfg.autoHideInCutscenes) {
             autoHiddenForCutscene = false
+            autoHiddenForDomain = false
             gateRejectStreak = 0
+            lostSinceMs = 0L
+            domainDarkSinceMs = 0L
         }
         applyWindowVisibilities()
         updateHandleLabel()
@@ -128,9 +156,11 @@ class OverlayManager(private val context: Context) {
 
     private fun applyWindowVisibilities() {
         val cfg = CaptureState.config.get()
-        val effectiveVisible = overlaysVisible && (!autoHiddenForCutscene || manualOverrideAutoHide)
+        val isAutoHidden = autoHiddenForCutscene || autoHiddenForDomain
+        val effectiveVisible = overlaysVisible && (!isAutoHidden || manualOverrideAutoHide)
         mapRoot?.visibility = if (effectiveVisible && cfg.showSmallMap) View.VISIBLE else View.GONE
         guideRoot?.visibility = if (effectiveVisible && cfg.showMiniGuide) View.VISIBLE else View.GONE
+        compassRoot?.visibility = if (effectiveVisible && cfg.showCompassBar) View.VISIBLE else View.GONE
     }
 
     /** Triggered by Odin 2 Left Back Button (M1) or upstream chord `R3 + X`. */
@@ -173,7 +203,8 @@ class OverlayManager(private val context: Context) {
 
     /** Triggered by upstream chord `L3 + LB`. Toggles both overlays on/off. */
     fun toggleOverlaysFromHotkey() {
-        if (autoHiddenForCutscene && !manualOverrideAutoHide) {
+        val isAutoHidden = autoHiddenForCutscene || autoHiddenForDomain
+        if (isAutoHidden && !manualOverrideAutoHide) {
             manualOverrideAutoHide = true
             overlaysVisible = true
         } else {
@@ -192,11 +223,33 @@ class OverlayManager(private val context: Context) {
         refreshGuideHeaderOnly()
     }
 
+    /** Called when user switches between Main and Alt profiles in MainActivity. */
+    fun onProfileSwitched() {
+        lastMarkedPin = null
+        lockedPinId = null
+        lockCycleVisited.clear()
+        collectedStore.reloadFromDisk()
+        ensureValidSelection()
+        redrawSmallMap()
+        refreshGuideHeaderOnly()
+        val label = AccountProfileStore.active(context).label
+        flashGuideBanner("Profile: $label (${collectedStore.count()} marked)")
+    }
+
     private fun markPinAndSyncCloud(pin: MapPin, isDelete: Boolean, advanceAfterMark: Boolean) {
         if (isDelete) {
             collectedStore.unmark(pin.id)
         } else {
             collectedStore.markCollected(pin.id)
+            if (lockedPinId == pin.id) {
+                lockedPinId = null
+                lockCycleVisited.clear()
+            }
+            if (routeManager.isActive) {
+                routeManager.onPinMarked(pin.id)
+                CaptureState.routeStatusText.set(routeManager.statusSummary())
+                CaptureState.notifyUpdated()
+            }
             if (advanceAfterMark) {
                 selectNextUncollectedPin()
             }
@@ -225,18 +278,212 @@ class OverlayManager(private val context: Context) {
         }
     }
 
-    /** Triggered by Odin 2 Right Back Button (M2). Advances to next nearby uncollected pin! */
+    /** Triggered by Odin 2 Right Back Button (M2) or `R3 + RB`. Advances route stop or next pin! */
     fun nextPinFromHotkey() {
+        if (routeManager.isActive && routeManager.detourPin == null) {
+            nextRouteStop()
+            return
+        }
         if (nearbyPins.isEmpty()) {
             flashGuideBanner("M2: No nearby pins")
             return
         }
+        lockedPinId = null
         selectNextUncollectedPin()
         val cur = selectedPin
         flashGuideBanner("› Next: ${cur?.name ?: "Pin"}")
     }
 
+    /** Triggered by `L3 + A` / `R3 + D-Pad` or tapping `⇅` on Small Map. Cycles underground cave floors! */
+    fun cycleFloorFromHotkey() {
+        ioExecutor.execute {
+            val res = NativeCvBridge.cycleUndergroundFloor()
+            manualFloorLocked = res.mode == "locked"
+            lastUgQueryMs = 0L
+            val cleanFloor = if (res.floorName.isNotBlank() && res.floorName.all { it.code < 128 }) {
+                res.floorName
+            } else if (res.isUnderground) {
+                "B1"
+            } else {
+                "G"
+            }
+            val banner = when {
+                !res.ok -> res.message.ifBlank { "Wait for position lock first" }
+                res.mode == "auto" -> "Floor: Auto Detect"
+                res.isUnderground -> "Floor Lock: $cleanFloor"
+                else -> "Floor Lock: Surface (G)"
+            }
+            mainHandler.post {
+                flashGuideBanner(banner)
+                redrawSmallMap()
+            }
+        }
+    }
+
+    /**
+     * Triggered by `R3 + LB` or tapping the Compass Bar / `🔒` button.
+     * Locks onto the uncollected pin most directly in front of your camera (pressing again cycles
+     * through pins in front of your camera near-to-far, mirroring PC `Alt + E`).
+     */
+    fun lockTargetFromHotkey() {
+        val p = latestPose
+        val uncollected = nearbyPins.filter { !collectedStore.isCollected(it.id) && !it.isWaypoint }
+            .ifEmpty { nearbyPins.filter { !collectedStore.isCollected(it.id) } }
+        if (p == null || !p.hasValidCoords || uncollected.isEmpty()) {
+            flashGuideBanner("No pin nearby to lock")
+            return
+        }
+        val hdg = if (p.heading.isNaN()) 0.0 else p.heading
+        val scored = uncollected.map { pin ->
+            val dx = pin.x - p.x
+            val dy = pin.y - p.y
+            val bearing = (Math.toDegrees(atan2(dx, -dy)) + 360.0) % 360.0
+            val absRel = abs(CompassBarView.normalizeAngle180(bearing - hdg))
+            val inFront = absRel <= 55.0
+            val dist = kotlin.math.hypot(dx, dy)
+            Triple(pin, inFront, absRel * 2.5 + dist)
+        }.sortedWith(compareByDescending<Triple<MapPin, Boolean, Double>> { it.second }.thenBy { it.third })
+
+        var next = scored.firstOrNull { !lockCycleVisited.contains(it.first.id) }?.first
+        if (next == null) {
+            lockCycleVisited.clear()
+            next = scored.first().first
+        }
+        lockCycleVisited.add(next.id)
+        lockedPinId = next.id
+        selectPin(next, forceExpandGuide = false)
+        flashGuideBanner("🔒 Locked: ${next.name}")
+    }
+
+    /**
+     * Triggered by `L3 + X`. Clears Target Lock if locked; otherwise toggles Detour to the nearest
+     * off-route collectible pin while keeping your active farming route intact!
+     */
+    fun detourOrClearLockFromHotkey() {
+        if (lockedPinId != null) {
+            lockedPinId = null
+            lockCycleVisited.clear()
+            ensureValidSelection()
+            redrawSmallMap()
+            refreshGuideHeaderOnly()
+            flashGuideBanner("🔓 Target Lock cleared")
+            return
+        }
+        if (routeManager.isActive) {
+            if (routeManager.detourPin != null) {
+                routeManager.clearDetour()
+                ensureValidSelection()
+                redrawSmallMap()
+                refreshGuideHeaderOnly()
+                flashGuideBanner("↩ Back on route ${routeManager.progressBadge() ?: ""}")
+                return
+            }
+            val curStopId = routeManager.currentStop()?.id
+            val offRoute = nearbyPins.firstOrNull {
+                !collectedStore.isCollected(it.id) && !it.isWaypoint && it.id != curStopId
+            }
+            if (offRoute != null) {
+                routeManager.startDetour(offRoute)
+                selectPin(offRoute, forceExpandGuide = true)
+                flashGuideBanner("↪ Detour: ${offRoute.name}")
+            } else {
+                flashGuideBanner("No nearby off-route pin")
+            }
+        } else {
+            flashGuideBanner("No active lock or route")
+        }
+    }
+
+    /** Triggered by `R3 + A` or tapping `‹ 1/N ›` on the Mini Guide card. Cycles community tips & screenshots! */
+    fun nextTipFromHotkey() {
+        if (activeTips.size <= 1) {
+            flashGuideBanner("Only 1 guide tip for this pin")
+            return
+        }
+        activeTipIdx = (activeTipIdx + 1) % activeTips.size
+        displayActiveTip()
+    }
+
+    fun startAutoRoute() {
+        val p = latestPose
+        val mapId = p?.mapId ?: cachedMapId.takeIf { it > 0 } ?: 2
+        val startX = p?.x ?: Double.NaN
+        val startY = p?.y ?: Double.NaN
+        val filterKey = PinFilterStore.activeRustFilter(context)
+        val excludeCsv = collectedStore.allIdsCsv()
+        flashGuideBanner("Building TSP route...")
+        ioExecutor.execute {
+            val route = NativeCvBridge.generateAutoRoute(mapId, filterKey, startX, startY, 45, excludeCsv)
+            mainHandler.post {
+                if (route.ok && route.stops.isNotEmpty()) {
+                    routeManager.startRoute(route)
+                    lockedPinId = null
+                    CaptureState.routeStatusText.set(routeManager.statusSummary())
+                    ensureValidSelection()
+                    redrawSmallMap()
+                    refreshGuideHeaderOnly()
+                    flashGuideBanner("🧭 ${route.title}")
+                    CaptureState.notifyUpdated()
+                } else {
+                    flashGuideBanner(route.error ?: "Could not generate route")
+                }
+            }
+        }
+    }
+
+    fun importRouteJson(rawJson: String) {
+        flashGuideBanner("Importing route...")
+        ioExecutor.execute {
+            val route = NativeCvBridge.importRouteJson(rawJson)
+            mainHandler.post {
+                if (route.ok && route.stops.isNotEmpty()) {
+                    routeManager.startRoute(route)
+                    lockedPinId = null
+                    CaptureState.routeStatusText.set(routeManager.statusSummary())
+                    ensureValidSelection()
+                    redrawSmallMap()
+                    refreshGuideHeaderOnly()
+                    flashGuideBanner("🧭 Loaded: ${route.title} (${route.stops.size})")
+                    CaptureState.notifyUpdated()
+                } else {
+                    flashGuideBanner(route.error ?: "Route import failed")
+                }
+            }
+        }
+    }
+
+    fun stopRoute() {
+        routeManager.stopRoute()
+        CaptureState.routeStatusText.set("No active farming route")
+        ensureValidSelection()
+        redrawSmallMap()
+        refreshGuideHeaderOnly()
+        flashGuideBanner("Route stopped")
+        CaptureState.notifyUpdated()
+    }
+
+    fun nextRouteStop() {
+        val st = routeManager.nextStop() ?: return
+        CaptureState.routeStatusText.set(routeManager.statusSummary())
+        ensureValidSelection()
+        redrawSmallMap()
+        refreshGuideHeaderOnly()
+        flashGuideBanner("🧭 ${routeManager.progressBadge() ?: ""} ${st.name}")
+        CaptureState.notifyUpdated()
+    }
+
+    fun prevRouteStop() {
+        val st = routeManager.prevStop() ?: return
+        CaptureState.routeStatusText.set(routeManager.statusSummary())
+        ensureValidSelection()
+        redrawSmallMap()
+        refreshGuideHeaderOnly()
+        flashGuideBanner("🧭 ${routeManager.progressBadge() ?: ""} ${st.name}")
+        CaptureState.notifyUpdated()
+    }
+
     private fun flashGuideBanner(msg: String) {
+        SessionLogger.log(context, "UI", msg)
         flashBanner = msg
         flashUntilMs = System.currentTimeMillis() + 1_100L
         guideHeaderText?.text = msg
@@ -250,35 +497,171 @@ class OverlayManager(private val context: Context) {
         }, 1_150L)
     }
 
-    fun updatePose(pose: PoseResult) {
+    /**
+     * Called when Full-Screen Map (`M-Map`) Auto-Sync successfully anchored the tracker.
+     * Preloads the new map metadata & nearby pins while keeping overlays cleanly auto-hidden
+     * until you close the in-game map, and flashes the edge pill bright green (`✓ SYNCED`).
+     */
+    fun onFullMapAnchored(pose: PoseResult, mapName: String?) {
+        latestPose = pose
+        val mapId = pose.mapId ?: 2
+        val floorTag = if (pose.floorName.isNotBlank() && pose.floorName != "G") " ${pose.floorName}" else ""
+        val pillMsg = "✓ SYNCED$floorTag"
+        handleFlashText = pillMsg
+        handleFlashUntilMs = System.currentTimeMillis() + 2_200L
+
+        mainHandler.post {
+            updateHandleLabel()
+            mainHandler.postDelayed({
+                if (System.currentTimeMillis() >= handleFlashUntilMs) {
+                    handleFlashText = null
+                    updateHandleLabel()
+                }
+            }, 2_250L)
+        }
+
+        ioExecutor.execute {
+            if (mapId != cachedMapId || cachedMapMeta == null) {
+                cachedMapId = mapId
+                cachedMapMeta = NativeCvBridge.getMapMeta(mapId)
+                val baseDir = (context.getExternalFilesDir(null) ?: context.filesDir).absolutePath
+                if (!NativeCvBridge.nativeHasCachedPins(baseDir, mapId)) {
+                    NativeCvBridge.nativeSyncMapPins(mapId)
+                }
+                if (HoYoLabCloudSync.isSignedIn(context)) {
+                    val pull = HoYoLabCloudSync.pullMarkedPins(context, listOf(mapId))
+                    if (pull.ok) {
+                        collectedStore.mergeAll(pull.markedPinIds)
+                    }
+                }
+            }
+            if (pose.hasValidCoords) {
+                val filterKey = PinFilterStore.activeRustFilter(context)
+                val radius = ((smallMapView?.visibleWorldRadius() ?: 340.0) * 1.45).coerceIn(180.0, 900.0)
+                val pins = NativeCvBridge.queryNearbyPins(mapId, pose.x, pose.y, radius, filterKey, 90)
+                mainHandler.post {
+                    nearbyPins = pins
+                    ensureValidSelection()
+                    redrawSmallMap()
+                    val label = mapName?.takeIf { it.isNotBlank() } ?: "Map $mapId"
+                    flashGuideBanner("✓ Map Synced ($label$floorTag)")
+                }
+            }
+        }
+    }
+
+    fun updatePose(pose: PoseResult, darkMinimapFraction: Double = 0.0) {
         latestPose = pose
         val mapId = pose.mapId ?: 2
 
-        // Mirror upstream `gh-app/src/tracking_loop.rs` lines 1993-2011:
-        // Hide Small Map & Mini Guide after 3 consecutive frames without a valid minimap
-        // (cutscenes, dialogue, loading screens, menus, full-screen map, or leaving the game).
+        // 1. Cutscene / menu / dialogue / loading / full-map auto-hide (3 frames ~0.3s)
+        // 2. Domain / Spiral Abyss / Teapot auto-hide:
+        //    Inside Domains, Genshin still renders a circular minimap ring AND weak Sobel edges
+        //    can keep `state=Tracking` at low confidence (`conf <= 0.60, inliers=0`, bouncing
+        //    between `anchor_hold`, `hd_sobel`, `template_and_phase_failed`, and `Relocating`),
+        //    while the minimap disc is mostly pitch-black void (`darkMinimapFraction >= 0.48`).
         val cfg = CaptureState.config.get()
         if (cfg.autoHideInCutscenes) {
             val isGatePaused = pose.matchMethod in GATE_PAUSED_METHODS ||
                 pose.reason in GATE_PAUSED_REASONS
+            val isUnverifiedWeak = !isGatePaused &&
+                pose.relocatorReady &&
+                (
+                    !pose.hasValidCoords ||
+                        pose.state == "Lost" ||
+                        pose.state == "Relocating" ||
+                        (
+                            pose.confidence <= 0.60 &&
+                                pose.siftInliers == 0 &&
+                                pose.matchMethod != "stationary_skip" &&
+                                pose.matchMethod != "map_m_anchor"
+                            )
+                    )
+            val isDarkDomainFrame = !isGatePaused &&
+                pose.relocatorReady &&
+                darkMinimapFraction >= DOMAIN_DARK_MIN_FRAC &&
+                pose.confidence <= 0.65 &&
+                pose.siftInliers < 4
+
+            val isStrongOpenWorldLock = !isGatePaused &&
+                pose.hasValidCoords &&
+                pose.state != "Lost" &&
+                (
+                    pose.confidence >= 0.68 ||
+                        pose.siftInliers >= 6 ||
+                        pose.matchMethod == "map_m_anchor"
+                    )
+
+            var visibilityDirty = false
             if (isGatePaused) {
                 gateRejectStreak++
                 if (gateRejectStreak >= CUTSCENE_HIDE_STREAK && !autoHiddenForCutscene) {
                     autoHiddenForCutscene = true
-                    mainHandler.post {
-                        applyWindowVisibilities()
-                        updateHandleLabel()
-                    }
+                    visibilityDirty = true
                 }
             } else {
                 gateRejectStreak = 0
-                if (autoHiddenForCutscene || manualOverrideAutoHide) {
+                if (autoHiddenForCutscene) {
                     autoHiddenForCutscene = false
-                    manualOverrideAutoHide = false
-                    mainHandler.post {
-                        applyWindowVisibilities()
-                        updateHandleLabel()
+                    if (!isUnverifiedWeak && !isDarkDomainFrame) {
+                        manualOverrideAutoHide = false
                     }
+                    visibilityDirty = true
+                }
+            }
+
+            val nowMsHide = System.currentTimeMillis()
+            if (isDarkDomainFrame) {
+                if (domainDarkSinceMs == 0L) {
+                    domainDarkSinceMs = nowMsHide
+                } else if (!autoHiddenForDomain && (nowMsHide - domainDarkSinceMs) >= DOMAIN_DARK_HIDE_MS) {
+                    autoHiddenForDomain = true
+                    SessionLogger.log(
+                        context,
+                        "UI",
+                        String.format(
+                            "Auto-hide: Domain dark minimap (dark=%.0f%% conf=%.2f)",
+                            darkMinimapFraction * 100.0,
+                            pose.confidence,
+                        ),
+                    )
+                    visibilityDirty = true
+                }
+            } else {
+                domainDarkSinceMs = 0L
+            }
+
+            if (isUnverifiedWeak) {
+                if (lostSinceMs == 0L) {
+                    lostSinceMs = nowMsHide
+                } else if (!autoHiddenForDomain && (nowMsHide - lostSinceMs) >= DOMAIN_HIDE_DELAY_MS) {
+                    autoHiddenForDomain = true
+                    SessionLogger.log(
+                        context,
+                        "UI",
+                        String.format(
+                            "Auto-hide: Domain / weak-lock (state=%s conf=%.2f dark=%.0f%%)",
+                            pose.state,
+                            pose.confidence,
+                            darkMinimapFraction * 100.0,
+                        ),
+                    )
+                    visibilityDirty = true
+                }
+            } else if (isStrongOpenWorldLock) {
+                lostSinceMs = 0L
+                domainDarkSinceMs = 0L
+                if (autoHiddenForDomain || manualOverrideAutoHide) {
+                    autoHiddenForDomain = false
+                    manualOverrideAutoHide = false
+                    visibilityDirty = true
+                }
+            }
+
+            if (visibilityDirty) {
+                mainHandler.post {
+                    applyWindowVisibilities()
+                    updateHandleLabel()
                 }
             }
         }
@@ -288,6 +671,19 @@ class OverlayManager(private val context: Context) {
             ioExecutor.execute {
                 val meta = NativeCvBridge.getMapMeta(mapId)
                 cachedMapMeta = meta
+                val baseDir = (context.getExternalFilesDir(null) ?: context.filesDir).absolutePath
+                if (!NativeCvBridge.nativeHasCachedPins(baseDir, mapId)) {
+                    mainHandler.post {
+                        flashGuideBanner("Downloading ${meta?.name ?: "Map $mapId"} pins...")
+                    }
+                    val syncRes = NativeCvBridge.nativeSyncMapPins(mapId)
+                    if (syncRes.startsWith("OK:")) {
+                        lastPinQueryMs = 0L
+                        mainHandler.post {
+                            flashGuideBanner("Synced ${syncRes.removePrefix("OK:")} pins (${meta?.name ?: "Map $mapId"})")
+                        }
+                    }
+                }
                 if (HoYoLabCloudSync.isSignedIn(context)) {
                     val pull = HoYoLabCloudSync.pullMarkedPins(context, listOf(mapId))
                     if (pull.ok) {
@@ -303,6 +699,30 @@ class OverlayManager(private val context: Context) {
         }
 
         val nowMs = System.currentTimeMillis()
+        if (pose.hasValidCoords && routeManager.isActive) {
+            val advanced = routeManager.checkProximityAdvance(pose.x, pose.y)
+            if (advanced != null) {
+                CaptureState.routeStatusText.set(routeManager.statusSummary())
+                mainHandler.post {
+                    ensureValidSelection()
+                    flashGuideBanner("✓ Reached · Next ${routeManager.progressBadge() ?: ""}")
+                    CaptureState.notifyUpdated()
+                }
+            }
+        }
+
+        if (pose.hasValidCoords && (nowMs - lastUgQueryMs) >= 700L) {
+            lastUgQueryMs = nowMs
+            val floorId = if (pose.layerId > 0.0) pose.layerId.toInt() else 0
+            ioExecutor.execute {
+                val ugMeta = NativeCvBridge.getUndergroundOverlayMeta(mapId, pose.x, pose.y, floorId)
+                cachedUgOverlay = ugMeta
+                if (ugMeta != null) {
+                    manualFloorLocked = ugMeta.manualLocked
+                }
+            }
+        }
+
         if (pose.hasValidCoords && (nowMs - lastPinQueryMs) >= 450L) {
             lastPinQueryMs = nowMs
             val filterKey = PinFilterStore.activeRustFilter(context)
@@ -350,6 +770,13 @@ class OverlayManager(private val context: Context) {
         handleParams = null
         detachSmallMapWindow()
         detachMiniGuideWindow()
+        detachCompassWindow()
+    }
+
+    private fun detachCompassWindow() {
+        compassRoot?.let { safeRemoveView(it) }
+        compassRoot = null
+        compassParams = null
     }
 
     private fun detachSmallMapWindow() {
@@ -372,6 +799,8 @@ class OverlayManager(private val context: Context) {
         guideNotesText = null
         guideImageView = null
         guideDoneBtn = null
+        guideTipBtn = null
+        guideLockBtn = null
     }
 
     private fun safeRemoveView(v: View) {
@@ -501,11 +930,14 @@ class OverlayManager(private val context: Context) {
         }
 
         val headerTv = TextView(context).apply {
-            text = "Map"
+            text = "G · ..."
             textSize = 10f
             setTextColor(Color.rgb(245, 224, 175))
             maxLines = 1
             layoutParams = LinearLayout.LayoutParams(0, LinearLayout.LayoutParams.WRAP_CONTENT, 1f)
+        }
+        val floorBtn = makeMiniBtn("⇅") {
+            cycleFloorFromHotkey()
         }
         val filterBtn = makeMiniBtn(PinFilterStore.activeShortLabel(context)) {
             PinFilterStore.cycleNextMode(context)
@@ -525,6 +957,7 @@ class OverlayManager(private val context: Context) {
         val zoomInBtn = makeMiniBtn("+") { smallMapView?.zoomIn() }
 
         topBar.addView(headerTv)
+        topBar.addView(floorBtn)
         topBar.addView(filterBtn)
         topBar.addView(zoomOutBtn)
         topBar.addView(zoomInBtn)
@@ -724,7 +1157,21 @@ class OverlayManager(private val context: Context) {
             markPinAndSyncCloud(cur, isDelete = unmark, advanceAfterMark = !unmark)
         }
         val nextBtn = makeMiniBtn("Next ›") {
-            selectNextUncollectedPin()
+            if (routeManager.isActive && routeManager.detourPin == null) {
+                nextRouteStop()
+            } else {
+                selectNextUncollectedPin()
+            }
+        }
+        val tipBtn = makeMiniBtn("Tip 1/1") {
+            nextTipFromHotkey()
+        }
+        val lockBtn = makeMiniBtn("🔒") {
+            if (lockedPinId != null) {
+                detourOrClearLockFromHotkey()
+            } else {
+                lockTargetFromHotkey()
+            }
         }
         val resizeGrip = TextView(context).apply {
             text = "⤡"
@@ -735,6 +1182,8 @@ class OverlayManager(private val context: Context) {
         }
         btnRow.addView(doneBtn)
         btnRow.addView(nextBtn)
+        btnRow.addView(tipBtn)
+        btnRow.addView(lockBtn)
         btnRow.addView(spacer)
         btnRow.addView(resizeGrip)
         body.addView(btnRow)
@@ -822,8 +1271,89 @@ class OverlayManager(private val context: Context) {
             guideNotesText = notesTv
             guideImageView = imgView
             guideDoneBtn = doneBtn
+            guideTipBtn = tipBtn
+            guideLockBtn = lockBtn
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to attach Mini Guide window: ${t.message}")
+        }
+    }
+
+    private fun attachCompassWindow() {
+        val bar = CompassBarView(context)
+        val (sw, _) = screenSize()
+        val barW = 330
+        val barH = 44
+        val defaultX = (sw - barW) / 2
+        val defaultY = 14
+        val rawX = prefs.getInt(KEY_COMPASS_X, defaultX)
+        val rawY = prefs.getInt(KEY_COMPASS_Y, defaultY)
+        val (safeX, safeY) = clampOutsideMinimapBox(rawX, rawY, barW, barH)
+
+        val params = WindowManager.LayoutParams(
+            barW,
+            barH,
+            WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY,
+            WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE or
+                WindowManager.LayoutParams.FLAG_LAYOUT_IN_SCREEN,
+            PixelFormat.TRANSLUCENT,
+        ).apply {
+            gravity = Gravity.TOP or Gravity.START
+            x = safeX
+            y = safeY
+        }
+
+        var startX = 0
+        var startY = 0
+        var downRawX = 0f
+        var downRawY = 0f
+        var dragged = false
+        bar.setOnTouchListener { _, event ->
+            when (event.action) {
+                MotionEvent.ACTION_DOWN -> {
+                    startX = params.x
+                    startY = params.y
+                    downRawX = event.rawX
+                    downRawY = event.rawY
+                    dragged = false
+                    true
+                }
+
+                MotionEvent.ACTION_MOVE -> {
+                    val dx = (event.rawX - downRawX).toInt()
+                    val dy = (event.rawY - downRawY).toInt()
+                    if (abs(dx) > 8 || abs(dy) > 8) dragged = true
+                    val (sx, sy) = clampOutsideMinimapBox(startX + dx, startY + dy, barW, barH)
+                    params.x = sx
+                    params.y = sy
+                    try {
+                        wm.updateViewLayout(bar, params)
+                    } catch (_: Throwable) {
+                    }
+                    true
+                }
+
+                MotionEvent.ACTION_UP -> {
+                    if (dragged) {
+                        prefs.edit()
+                            .putInt(KEY_COMPASS_X, params.x)
+                            .putInt(KEY_COMPASS_Y, params.y)
+                            .apply()
+                    } else {
+                        lockTargetFromHotkey()
+                    }
+                    true
+                }
+
+                else -> false
+            }
+        }
+
+        try {
+            wm.addView(bar, params)
+            compassRoot = bar
+            compassParams = params
+        } catch (t: Throwable) {
+            Log.e(TAG, "Failed to attach 360° Compass window: ${t.message}")
         }
     }
 
@@ -877,6 +1407,39 @@ class OverlayManager(private val context: Context) {
     }
 
     private fun ensureValidSelection() {
+        val p = latestPose
+        // 1. Target Lock takes highest priority until marked or unlocked
+        val lockedId = lockedPinId
+        if (lockedId != null) {
+            if (collectedStore.isCollected(lockedId)) {
+                lockedPinId = null
+            } else {
+                val lockedMatch = nearbyPins.firstOrNull { it.id == lockedId }
+                if (lockedMatch != null) {
+                    if (selectedPin?.id != lockedMatch.id) {
+                        selectPin(lockedMatch, forceExpandGuide = false)
+                    } else {
+                        selectedPin = lockedMatch
+                    }
+                    return
+                }
+            }
+        }
+
+        // 2. Active Farming Route (or Detour) takes next priority
+        if (routeManager.isActive) {
+            val routeTarget = routeManager.currentTargetAsPin(p?.x ?: Double.NaN, p?.y ?: Double.NaN)
+            if (routeTarget != null) {
+                if (selectedPin?.id != routeTarget.id) {
+                    selectPin(routeTarget, forceExpandGuide = false)
+                } else {
+                    selectedPin = routeTarget
+                }
+                return
+            }
+        }
+
+        // 3. Normal nearby pin selection
         val current = selectedPin
         if (current != null && nearbyPins.any { it.id == current.id && !collectedStore.isCollected(it.id) }) {
             selectedPin = nearbyPins.first { it.id == current.id }
@@ -890,6 +1453,10 @@ class OverlayManager(private val context: Context) {
     }
 
     private fun selectNextUncollectedPin() {
+        if (routeManager.isActive && routeManager.detourPin == null) {
+            nextRouteStop()
+            return
+        }
         val candidates = nearbyPins.filter { !collectedStore.isCollected(it.id) }
         if (candidates.isEmpty()) return
         val idx = candidates.indexOfFirst { it.id == selectedPin?.id }
@@ -909,32 +1476,81 @@ class OverlayManager(private val context: Context) {
 
         if (pin.id == lastLoadedGuidePinId) return
         lastLoadedGuidePinId = pin.id
+        activeTips = emptyList()
+        activeTipIdx = 0
+        guideTipBtn?.text = "Tip ..."
 
-        guideNotesText?.text = "Loading HoYoLAB guide..."
+        // If this is a route stop with an inline note/image, seed it immediately!
+        val stopNote = routeManager.currentStop()?.takeIf { it.id == pin.id }
+        if (stopNote != null && stopNote.note.isNotBlank()) {
+            guideNotesText?.text = stopNote.note
+        } else {
+            guideNotesText?.text = "Loading HoYoLAB guide & community tips..."
+        }
         guideImageView?.visibility = View.GONE
 
-        val mapId = latestPose?.mapId ?: 2
+        val mapId = latestPose?.mapId ?: cachedMapId.takeIf { it > 0 } ?: 2
         ioExecutor.execute {
-            val info: PinGuideInfo? = NativeCvBridge.fetchPinGuide(pin.id, mapId)
-            val imgBytes = if (info?.hasImage == true) {
-                NativeCvBridge.nativeGetPinGuideImage(pin.id)
-            } else {
-                null
+            val tips = NativeCvBridge.fetchPinTips(pin.id, mapId).toMutableList()
+            if (tips.isEmpty() && stopNote != null && (stopNote.note.isNotBlank() || stopNote.imgUrl.isNotBlank())) {
+                tips.add(GuideTip(1, 1, "Route", stopNote.note, stopNote.imgUrl))
             }
-            val bmp = if (imgBytes != null && imgBytes.isNotEmpty()) {
-                BitmapFactory.decodeByteArray(imgBytes, 0, imgBytes.size)
-            } else {
-                null
-            }
-
             mainHandler.post {
                 if (selectedPin?.id != pin.id) return@post
-                val desc = info?.description?.trim().orEmpty()
-                guideNotesText?.text = when {
-                    desc.isNotEmpty() -> desc
-                    pin.isWaypoint -> "Teleport Waypoint / Landmark (${pin.name})."
-                    else -> "No official HoYoLAB text note for this pin."
+                activeTips = tips
+                activeTipIdx = 0
+                if (tips.isEmpty()) {
+                    guideTipBtn?.text = "Tip 0/0"
+                    guideNotesText?.text = when {
+                        pin.isWaypoint -> "Teleport Waypoint / Landmark (${pin.name})."
+                        else -> "No HoYoLAB guide note or community tips for this pin."
+                    }
+                    guideImageView?.visibility = View.GONE
+                } else {
+                    displayActiveTip()
                 }
+            }
+        }
+    }
+
+    private fun displayActiveTip() {
+        val pin = selectedPin ?: return
+        val tip = activeTips.getOrNull(activeTipIdx) ?: return
+        guideTipBtn?.text = "Tip ${activeTipIdx + 1}/${activeTips.size}"
+
+        val headerPrefix = if (tip.author.isNotBlank() && activeTips.size > 1) {
+            "[${tip.author}] "
+        } else {
+            ""
+        }
+        guideNotesText?.text = if (tip.text.isNotBlank()) {
+            "$headerPrefix${tip.text}"
+        } else {
+            "${headerPrefix}Screenshot tip (${activeTipIdx + 1}/${activeTips.size})"
+        }
+
+        val url = tip.imageUrl
+        if (url.isBlank()) {
+            guideImageView?.visibility = View.GONE
+            return
+        }
+
+        val expectedPinId = pin.id
+        val expectedTipIdx = activeTipIdx
+        ioExecutor.execute {
+            val bytes = if (expectedTipIdx == 0) {
+                NativeCvBridge.nativeGetPinGuideImage(expectedPinId)
+                    ?: NativeCvBridge.nativeFetchGuideImageByUrl(url)
+            } else {
+                NativeCvBridge.nativeFetchGuideImageByUrl(url)
+            }
+            val bmp = if (bytes != null && bytes.isNotEmpty()) {
+                BitmapFactory.decodeByteArray(bytes, 0, bytes.size)
+            } else {
+                null
+            }
+            mainHandler.post {
+                if (selectedPin?.id != expectedPinId || activeTipIdx != expectedTipIdx) return@post
                 if (bmp != null) {
                     guideImageView?.setImageBitmap(bmp)
                     guideImageView?.visibility = View.VISIBLE
@@ -947,14 +1563,31 @@ class OverlayManager(private val context: Context) {
 
     private fun redrawSmallMap() {
         val p = latestPose
-        smallMapView?.updateState(p, cachedMapMeta, nearbyPins, selectedPin?.id)
+        smallMapView?.updateState(
+            nextPose = p,
+            nextMeta = cachedMapMeta,
+            nextPins = nearbyPins,
+            nextSelectedPinId = selectedPin?.id,
+            nextUgOverlay = cachedUgOverlay,
+            nextRoute = routeManager.activeRoute,
+            nextRouteIdx = routeManager.currentIndex,
+        )
+        compassRoot?.updateState(
+            nextPose = p,
+            nextPin = selectedPin,
+            locked = lockedPinId != null,
+            nextRouteBadge = routeManager.progressBadge(),
+            detour = routeManager.detourPin != null,
+        )
         val floor = p?.floorName ?: "G"
+        val lockIcon = if (manualFloorLocked) "🔒" else ""
         val confStr = if (p != null && p.hasValidCoords) {
             String.format("%.0f%%", p.confidence * 100.0)
         } else {
             "..."
         }
-        mapHeaderText?.text = "$floor · $confStr"
+        mapHeaderText?.text = "$floor$lockIcon · $confStr"
+        guideLockBtn?.text = if (lockedPinId != null) "🔓" else "🔒"
     }
 
     private fun refreshGuideHeaderOnly() {
@@ -978,23 +1611,36 @@ class OverlayManager(private val context: Context) {
             String.format("%.0fm", pin.dist)
         }
         val isDone = collectedStore.isCollected(pin.id)
-        guideHeaderText?.text = "${pin.name} · $distText"
+        val badge = buildString {
+            if (lockedPinId != null) append("🔒 ")
+            if (routeManager.detourPin != null) append("↪ ")
+            else routeManager.progressBadge()?.let { append("$it ") }
+        }
+        guideHeaderText?.text = "$badge${pin.name} · $distText"
         guideDoneBtn?.isEnabled = true
         guideDoneBtn?.text = if (isDone) "Undo" else "✓ Done"
     }
 
     private fun updateHandleLabel() {
+        val flash = handleFlashText
+        if (flash != null && System.currentTimeMillis() < handleFlashUntilMs) {
+            handleView?.text = flash
+            handleView?.setTextColor(Color.rgb(120, 255, 165))
+            return
+        }
         val p = latestPose
-        val shown = overlaysVisible && (!autoHiddenForCutscene || manualOverrideAutoHide)
-        val dot = if (p != null && p.hasValidCoords && !autoHiddenForCutscene) "●" else "○"
+        val isAutoHidden = autoHiddenForCutscene || autoHiddenForDomain
+        val shown = overlaysVisible && (!isAutoHidden || manualOverrideAutoHide)
+        val dot = if (p != null && p.hasValidCoords && !isAutoHidden) "●" else "○"
         handleView?.text = when {
-            autoHiddenForCutscene && !manualOverrideAutoHide -> "○ AUTO"
+            autoHiddenForDomain && !autoHiddenForCutscene && !manualOverrideAutoHide -> "○ DOM"
+            isAutoHidden && !manualOverrideAutoHide -> "○ AUTO"
             shown -> "$dot HIDE"
             else -> "$dot MAP"
         }
         handleView?.setTextColor(
             when {
-                autoHiddenForCutscene && !manualOverrideAutoHide -> Color.argb(175, 190, 200, 220)
+                isAutoHidden && !manualOverrideAutoHide -> Color.argb(175, 190, 200, 220)
                 p != null && p.hasValidCoords -> Color.rgb(130, 245, 165)
                 else -> Color.rgb(245, 224, 175)
             },
@@ -1049,6 +1695,8 @@ class OverlayManager(private val context: Context) {
         private const val KEY_GUIDE_Y = "guide_y"
         private const val KEY_GUIDE_W = "guide_w"
         private const val KEY_GUIDE_BODY_H = "guide_body_h"
+        private const val KEY_COMPASS_X = "compass_x"
+        private const val KEY_COMPASS_Y = "compass_y"
 
         private const val DEFAULT_MAP_W = 204
         private const val DEFAULT_MAP_H = 186
@@ -1066,6 +1714,9 @@ class OverlayManager(private val context: Context) {
 
         // Upstream `gh-app/src/tracking_loop.rs` cutscene / menu / loading-screen auto-hide constants
         private const val CUTSCENE_HIDE_STREAK = 3
+        private const val DOMAIN_DARK_MIN_FRAC = 0.48
+        private const val DOMAIN_DARK_HIDE_MS = 1_200L
+        private const val DOMAIN_HIDE_DELAY_MS = 3_000L
         private val GATE_PAUSED_METHODS = setOf(
             "gate_rejected",
             "gate_hold",
