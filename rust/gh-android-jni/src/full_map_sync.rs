@@ -44,8 +44,9 @@ const MOBILE_SLIDER_STRICT_CCORR: f64 = 0.975;
 const MOBILE_SLIDER_STRICT_CCOEFF: f64 = 0.78;
 
 /// Mobile HUD scale multipliers relative to PC's `ui_scale_1440`.
-/// Verified on AYN Odin 2 Pro (1920x1080 controller mode): `x1.18–x1.28` scores `0.994–0.996 / 0.946–0.975`!
-const MOBILE_SLIDER_SCALES: [f64; 4] = [1.28, 1.18, 1.40, 1.52];
+/// Verified on AYN Odin 2 Pro (1920x1080 controller & touch modes): `x1.18–x1.28` scores `0.994–0.996 / 0.946–0.975`!
+/// Includes `1.08` for 16:10 Android tablets (e.g. Samsung Galaxy Tab S9 FE 2304x1440).
+const MOBILE_SLIDER_SCALES: [f64; 5] = [1.28, 1.18, 1.08, 1.40, 1.52];
 
 #[derive(Debug, Clone, Serialize)]
 pub struct FullMapSyncSnapshot {
@@ -324,12 +325,13 @@ pub fn detect_android_zoom_slider(frame_bgr: ArrayView3<'_, u8>) -> Option<(Zoom
         let thumb_cx = x_start as f64 + px0 as f64 + (tpl_sz as f64 / 2.0);
         let y_thumb_global = y_start as f64 + py0 as f64 + (tpl_sz as f64 / 2.0);
 
-        // Verified on AYN Odin 2 Pro 1080p controller mode:
-        // Android hides the (+/-) end buttons, so the thumb travels along the dark bar from
-        // y_top = 449 px (t=1.0, max zoom-in) to y_bot = 621 px (t=0.0, max zoom-out).
-        let h_ratio = h as f64 / 1080.0;
-        let y_top_thumb = 0.5 * h as f64 - 91.0 * h_ratio;
-        let y_bot_thumb = 0.5 * h as f64 + 81.0 * h_ratio;
+        // Verified on AYN Odin 2 Pro 1080p (both Controller & Touch modes):
+        // The diamond thumb travels along the dark bar from y_top = 449 px (t=1.0) to
+        // y_bot = 621 px (t=0.0). Scaling offsets by `scale_ui * (1440/1080)` preserves
+        // exact 16:9 values while matching Unity CanvasScaler on 16:10 tablets (e.g. 2304x1440).
+        let ui_1080_ratio = scale_ui * (1440.0 / 1080.0);
+        let y_top_thumb = 0.5 * h as f64 - 91.0 * ui_1080_ratio;
+        let y_bot_thumb = 0.5 * h as f64 + 81.0 * ui_1080_ratio;
         let travel_span = (y_bot_thumb - y_top_thumb).max(40.0);
         let ratio_t = ((y_bot_thumb - y_thumb_global) / travel_span).clamp(0.0, 1.0);
         let rho = RHO_MIN + ratio_t * RHO_SPAN;

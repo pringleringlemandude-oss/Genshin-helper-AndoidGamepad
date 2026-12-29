@@ -3,6 +3,7 @@
 mod android_bitmap;
 mod full_map_sync;
 mod map_guide_bridge;
+mod minimap_calibrate;
 mod route_bridge;
 mod tracker_bridge;
 
@@ -734,6 +735,65 @@ pub extern "system" fn Java_com_genshinhelper_odin_cv_NativeCvBridge_nativeLoadS
         .unwrap_or_else(|| route_bridge::AndroidRouteDto::err("Start Overlay first"));
     let json = serde_json::to_string(&dto).unwrap_or_else(|_| r#"{"ok":false}"#.to_owned());
     to_jstring(&env, &json)
+}
+
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_com_genshinhelper_odin_cv_NativeCvBridge_nativeAutoCalibrateMinimap(
+    env: JNIEnv<'_>,
+    _class: JClass<'_>,
+    bitmap: JObject<'_>,
+) -> jstring {
+    #[cfg(not(target_os = "android"))]
+    {
+        let _ = &bitmap;
+        return to_jstring(&env, r#"{"ok":false,"reason":"not_android"}"#);
+    }
+
+    #[cfg(target_os = "android")]
+    {
+        let raw_env = env.get_raw() as *mut std::ffi::c_void;
+        let raw_bmp = bitmap.as_raw() as *mut std::ffi::c_void;
+
+        let locked = match unsafe { android_bitmap::LockedAndroidBitmap::lock(raw_env, raw_bmp) } {
+            Ok(l) => l,
+            Err(err) => {
+                android_log::error(&format!("nativeAutoCalibrateMinimap: {err}"));
+                return to_jstring(&env, r#"{"ok":false,"reason":"bitmap_lock_failed"}"#);
+            }
+        };
+
+        let frame = gh_core::frame::FrameView {
+            data: locked.as_bytes(),
+            width: locked.info.width,
+            height: locked.info.height,
+            stride: locked.info.stride as usize,
+            format: gh_core::frame::PixelFormat::Rgba8,
+        };
+        let res = minimap_calibrate::auto_calibrate_minimap(frame);
+        if res.ok {
+            android_log::info(&format!(
+                "AUTO_CAL OK {}x{} -> crop=({},{}) {}px center=({},{}) ridge={:.2} arrow_px={}",
+                res.screen_w,
+                res.screen_h,
+                res.crop_x,
+                res.crop_y,
+                res.crop_size,
+                res.center_x,
+                res.center_y,
+                res.ridge_score,
+                res.arrow_pixels,
+            ));
+        } else {
+            android_log::info(&format!(
+                "AUTO_CAL FAIL {}x{}: {:?}",
+                res.screen_w, res.screen_h, res.reason
+            ));
+        }
+        drop(locked);
+        let json_out = serde_json::to_string(&res)
+            .unwrap_or_else(|_| r#"{"ok":false,"reason":"serialize_failed"}"#.to_owned());
+        to_jstring(&env, &json_out)
+    }
 }
 
 #[unsafe(no_mangle)]

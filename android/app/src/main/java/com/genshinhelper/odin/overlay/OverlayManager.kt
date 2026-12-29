@@ -1,6 +1,7 @@
 package com.genshinhelper.odin.overlay
 
 import android.content.Context
+import android.content.Intent
 import android.graphics.BitmapFactory
 import android.graphics.Color
 import android.graphics.PixelFormat
@@ -19,6 +20,8 @@ import android.widget.LinearLayout
 import android.widget.ScrollView
 import android.widget.TextView
 import com.genshinhelper.odin.capture.CaptureState
+import com.genshinhelper.odin.capture.CropConfig
+import com.genshinhelper.odin.capture.ScreenCaptureService
 import com.genshinhelper.odin.capture.SessionLogger
 import com.genshinhelper.odin.cloud.AccountProfileStore
 import com.genshinhelper.odin.cloud.HoYoLabCloudSync
@@ -57,9 +60,25 @@ class OverlayManager(private val context: Context) {
         Thread(r, "OverlayDataWorker").apply { isDaemon = true }
     }
 
-    // Window 1: Edge toggle handle
+    // Window 1: Edge toggle handle + compact micro-tools (Auto-Calibrate / Sync Map + Touch-Lock)
+    private var handleContainer: LinearLayout? = null
     private var handleView: TextView? = null
+    private var handleToolRow: LinearLayout? = null
+    private var handleCalSyncBtn: TextView? = null
+    private var handleTouchLockBtn: TextView? = null
     private var handleParams: WindowManager.LayoutParams? = null
+
+    private fun screenSize(): Pair<Int, Int> {
+        val bounds = wm.maximumWindowMetrics.bounds
+        return maxOf(bounds.width(), bounds.height()) to minOf(bounds.width(), bounds.height())
+    }
+
+    private fun uiScale(): Float {
+        val (sw, sh) = screenSize()
+        return minOf(sw / 1920f, sh / 1080f).coerceIn(0.85f, 1.85f)
+    }
+
+    private fun scaled(basePx: Int): Int = (basePx * uiScale()).toInt()
 
     // Window 2: Independent Small Map overlay
     private var mapRoot: LinearLayout? = null
@@ -67,8 +86,10 @@ class OverlayManager(private val context: Context) {
     private var smallMapView: SmallMapView? = null
     private var mapHeaderText: TextView? = null
     private var filterButton: Button? = null
-    private var mapWidthPx: Int = prefs.getInt(KEY_MAP_W, DEFAULT_MAP_W).coerceIn(MIN_MAP_W, MAX_MAP_W)
-    private var mapHeightPx: Int = prefs.getInt(KEY_MAP_H, DEFAULT_MAP_H).coerceIn(MIN_MAP_H, MAX_MAP_H)
+    private var mapWidthPx: Int = prefs.getInt(KEY_MAP_W, scaled(DEFAULT_MAP_W))
+        .coerceIn(scaled(MIN_MAP_W), scaled(MAX_MAP_W))
+    private var mapHeightPx: Int = prefs.getInt(KEY_MAP_H, scaled(DEFAULT_MAP_H))
+        .coerceIn(scaled(MIN_MAP_H), scaled(MAX_MAP_H))
 
     // Window 3: Independent resizable Mini Guide overlay
     private var guideRoot: LinearLayout? = null
@@ -81,8 +102,10 @@ class OverlayManager(private val context: Context) {
     private var guideDoneBtn: Button? = null
     private var guideTipBtn: Button? = null
     private var guideLockBtn: Button? = null
-    private var guideWidthPx: Int = prefs.getInt(KEY_GUIDE_W, DEFAULT_GUIDE_W).coerceIn(MIN_GUIDE_W, MAX_GUIDE_W)
-    private var guideBodyHeightPx: Int = prefs.getInt(KEY_GUIDE_BODY_H, DEFAULT_GUIDE_BODY_H).coerceIn(MIN_GUIDE_BODY_H, MAX_GUIDE_BODY_H)
+    private var guideWidthPx: Int = prefs.getInt(KEY_GUIDE_W, scaled(DEFAULT_GUIDE_W))
+        .coerceIn(scaled(MIN_GUIDE_W), scaled(MAX_GUIDE_W))
+    private var guideBodyHeightPx: Int = prefs.getInt(KEY_GUIDE_BODY_H, scaled(DEFAULT_GUIDE_BODY_H))
+        .coerceIn(scaled(MIN_GUIDE_BODY_H), scaled(MAX_GUIDE_BODY_H))
 
     // Window 4: Compact 360° Directional Compass Bar (Mini-HUD)
     private var compassRoot: CompassBarView? = null
@@ -118,11 +141,6 @@ class OverlayManager(private val context: Context) {
     private var handleFlashUntilMs: Long = 0L
     private var handleFlashText: String? = null
 
-    private fun screenSize(): Pair<Int, Int> {
-        val bounds = wm.maximumWindowMetrics.bounds
-        return maxOf(bounds.width(), bounds.height()) to minOf(bounds.width(), bounds.height())
-    }
-
     fun syncVisibility() {
         val cfg = CaptureState.config.get()
         val canDraw = Settings.canDrawOverlays(context)
@@ -135,7 +153,7 @@ class OverlayManager(private val context: Context) {
             return
         }
 
-        if (handleView == null) attachHandle()
+        if (handleContainer == null) attachHandle()
         if (cfg.showSmallMap && mapRoot == null) attachSmallMapWindow()
         if (!cfg.showSmallMap && mapRoot != null) detachSmallMapWindow()
         if (cfg.showMiniGuide && guideRoot == null) attachMiniGuideWindow()
@@ -151,6 +169,7 @@ class OverlayManager(private val context: Context) {
             domainDarkSinceMs = 0L
         }
         applyWindowVisibilities()
+        applyTouchLockState()
         updateHandleLabel()
     }
 
@@ -764,9 +783,117 @@ class OverlayManager(private val context: Context) {
         refreshGuideHeaderOnly()
     }
 
+    fun flashHandlePill(msg: String, durationMs: Long = 2_000L) {
+        handleFlashText = msg
+        handleFlashUntilMs = System.currentTimeMillis() + durationMs
+        mainHandler.post {
+            updateHandleLabel()
+            mainHandler.postDelayed({
+                if (System.currentTimeMillis() >= handleFlashUntilMs) {
+                    handleFlashText = null
+                    updateHandleLabel()
+                }
+            }, durationMs + 50L)
+        }
+    }
+
+    fun onAutoCalibrated(cfg: CropConfig, ridgeScore: Double) {
+        flashHandlePill("✓ CAL ${cfg.cropSize}px", 2_400L)
+        flashGuideBanner(String.format("🎯 Calibrated (%d,%d) %dpx", cfg.cropX, cfg.cropY, cfg.cropSize))
+        // Re-clamp existing overlays outside the newly calibrated top-left minimap crop box.
+        mapRoot?.let { root ->
+            mapParams?.let { p ->
+                val (sx, sy) = clampOutsideMinimapBox(p.x, p.y, mapWidthPx, mapHeightPx + 54)
+                p.x = sx
+                p.y = sy
+                try {
+                    wm.updateViewLayout(root, p)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        guideRoot?.let { root ->
+            guideParams?.let { p ->
+                val (sx, sy) = clampOutsideMinimapBox(p.x, p.y, guideWidthPx, guideBodyHeightPx + 42)
+                p.x = sx
+                p.y = sy
+                try {
+                    wm.updateViewLayout(root, p)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        compassRoot?.let { root ->
+            compassParams?.let { p ->
+                val (sx, sy) = clampOutsideMinimapBox(p.x, p.y, p.width, p.height)
+                p.x = sx
+                p.y = sy
+                try {
+                    wm.updateViewLayout(root, p)
+                } catch (_: Throwable) {
+                }
+            }
+        }
+        SessionLogger.log(
+            context,
+            "UI",
+            String.format("Applied auto-calibration (%d,%d) %dpx ridge=%.2f", cfg.cropX, cfg.cropY, cfg.cropSize, ridgeScore),
+        )
+    }
+
+    /**
+     * Toggles `FLAG_NOT_TOUCHABLE` on Small Map & 360° Compass Bar so right-thumb combat taps
+     * in Touchscreen mode pass straight through into Genshin Impact without accidental drags.
+     */
+    fun applyTouchLockState() {
+        val locked = CaptureState.config.get().touchLockOverlays
+        mapRoot?.let { root ->
+            mapParams?.let { p ->
+                val nextFlags = if (locked) {
+                    p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                } else {
+                    p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                }
+                if (p.flags != nextFlags) {
+                    p.flags = nextFlags
+                    try {
+                        wm.updateViewLayout(root, p)
+                    } catch (_: Throwable) {
+                    }
+                }
+                root.background = makeRoundedBg(
+                    Color.argb(if (locked) 215 else 232, 18, 22, 32),
+                    if (locked) Color.argb(145, 130, 225, 255) else Color.argb(185, 211, 188, 142),
+                    12f,
+                )
+            }
+        }
+        compassRoot?.let { root ->
+            compassParams?.let { p ->
+                val nextFlags = if (locked) {
+                    p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                } else {
+                    p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                }
+                if (p.flags != nextFlags) {
+                    p.flags = nextFlags
+                    try {
+                        wm.updateViewLayout(root, p)
+                    } catch (_: Throwable) {
+                    }
+                }
+            }
+        }
+        updateHandleLabel()
+    }
+
     fun detachAll() {
-        handleView?.let { safeRemoveView(it) }
+        handleContainer?.let { safeRemoveView(it) }
+        handleContainer = null
         handleView = null
+        handleToolRow = null
+        handleCalSyncBtn = null
+        handleTouchLockBtn = null
         handleParams = null
         detachSmallMapWindow()
         detachMiniGuideWindow()
@@ -847,6 +974,10 @@ class OverlayManager(private val context: Context) {
     }
 
     private fun attachHandle() {
+        val stack = LinearLayout(context).apply {
+            orientation = LinearLayout.VERTICAL
+            gravity = Gravity.END
+        }
         val pill = TextView(context).apply {
             text = "● HIDE"
             textSize = 10f
@@ -855,9 +986,58 @@ class OverlayManager(private val context: Context) {
             setPadding(10, 7, 10, 7)
             background = makeRoundedBg(Color.argb(220, 22, 27, 38), Color.argb(195, 211, 188, 142), 18f)
         }
+        stack.addView(pill)
+
+        // Compact micro-dock directly under the edge pill:
+        // [🎯] Auto-Calibrate in gameplay (switches to [↻] Force Full-Map Sync when map is open)
+        // [👆/🔒] Touch-Through Lock on Small Map & Compass for Touchscreen mode
+        val toolRow = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.END
+            setPadding(0, 4, 0, 0)
+        }
+        val calSyncBtn = TextView(context).apply {
+            text = "🎯"
+            textSize = 11f
+            setTextColor(Color.rgb(245, 224, 175))
+            gravity = Gravity.CENTER
+            setPadding(7, 4, 7, 4)
+            background = makeRoundedBg(Color.argb(215, 22, 27, 38), Color.argb(175, 165, 210, 240), 12f)
+            setOnClickListener {
+                val action = if (autoHiddenForCutscene && !manualOverrideAutoHide) {
+                    ScreenCaptureService.ACTION_FORCE_FULL_MAP_SYNC
+                } else {
+                    ScreenCaptureService.ACTION_AUTO_CALIBRATE
+                }
+                context.startService(Intent(context, ScreenCaptureService::class.java).setAction(action))
+            }
+        }
+        val touchLockBtn = TextView(context).apply {
+            text = "👆"
+            textSize = 11f
+            setTextColor(Color.rgb(245, 224, 175))
+            gravity = Gravity.CENTER
+            setPadding(7, 4, 7, 4)
+            background = makeRoundedBg(Color.argb(215, 22, 27, 38), Color.argb(175, 211, 188, 142), 12f)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                marginStart = 4
+            }
+            setOnClickListener {
+                context.startService(
+                    Intent(context, ScreenCaptureService::class.java)
+                        .setAction(ScreenCaptureService.ACTION_TOGGLE_TOUCH_LOCK),
+                )
+            }
+        }
+        toolRow.addView(calSyncBtn)
+        toolRow.addView(touchLockBtn)
+        stack.addView(toolRow)
 
         val (_, sh) = screenSize()
-        val savedY = prefs.getInt(KEY_HANDLE_Y, 108).coerceIn(24, sh - 80)
+        val savedY = prefs.getInt(KEY_HANDLE_Y, scaled(108)).coerceIn(24, sh - 120)
         val params = WindowManager.LayoutParams(
             WindowManager.LayoutParams.WRAP_CONTENT,
             WindowManager.LayoutParams.WRAP_CONTENT,
@@ -886,9 +1066,9 @@ class OverlayManager(private val context: Context) {
                 MotionEvent.ACTION_MOVE -> {
                     val dy = (event.rawY - touchStartY).toInt()
                     if (abs(dy) > 8) dragged = true
-                    params.y = (startY + dy).coerceIn(24, sh - 80)
+                    params.y = (startY + dy).coerceIn(24, sh - 120)
                     try {
-                        wm.updateViewLayout(pill, params)
+                        wm.updateViewLayout(stack, params)
                     } catch (_: Throwable) {
                     }
                     true
@@ -908,8 +1088,12 @@ class OverlayManager(private val context: Context) {
         }
 
         try {
-            wm.addView(pill, params)
+            wm.addView(stack, params)
+            handleContainer = stack
             handleView = pill
+            handleToolRow = toolRow
+            handleCalSyncBtn = calSyncBtn
+            handleTouchLockBtn = touchLockBtn
             handleParams = params
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to add toggle handle: ${t.message}")
@@ -1027,8 +1211,8 @@ class OverlayManager(private val context: Context) {
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    val newW = (startW + (event.rawX - downX).toInt()).coerceIn(MIN_MAP_W, MAX_MAP_W)
-                    val newH = (startH + (event.rawY - downY).toInt()).coerceIn(MIN_MAP_H, MAX_MAP_H)
+                    val newW = (startW + (event.rawX - downX).toInt()).coerceIn(scaled(MIN_MAP_W), scaled(MAX_MAP_W))
+                    val newH = (startH + (event.rawY - downY).toInt()).coerceIn(scaled(MIN_MAP_H), scaled(MAX_MAP_H))
                     mapWidthPx = newW
                     mapHeightPx = newH
                     params.width = newW
@@ -1228,8 +1412,8 @@ class OverlayManager(private val context: Context) {
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    val newW = (startW + (event.rawX - downX).toInt()).coerceIn(MIN_GUIDE_W, MAX_GUIDE_W)
-                    val newH = (startBodyH + (event.rawY - downY).toInt()).coerceIn(MIN_GUIDE_BODY_H, MAX_GUIDE_BODY_H)
+                    val newW = (startW + (event.rawX - downX).toInt()).coerceIn(scaled(MIN_GUIDE_W), scaled(MAX_GUIDE_W))
+                    val newH = (startBodyH + (event.rawY - downY).toInt()).coerceIn(scaled(MIN_GUIDE_BODY_H), scaled(MAX_GUIDE_BODY_H))
                     guideWidthPx = newW
                     guideBodyHeightPx = newH
                     params.width = newW
@@ -1281,10 +1465,10 @@ class OverlayManager(private val context: Context) {
     private fun attachCompassWindow() {
         val bar = CompassBarView(context)
         val (sw, _) = screenSize()
-        val barW = 330
-        val barH = 44
+        val barW = scaled(330)
+        val barH = scaled(44)
         val defaultX = (sw - barW) / 2
-        val defaultY = 14
+        val defaultY = scaled(14)
         val rawX = prefs.getInt(KEY_COMPASS_X, defaultX)
         val rawY = prefs.getInt(KEY_COMPASS_Y, defaultY)
         val (safeX, safeY) = clampOutsideMinimapBox(rawX, rawY, barW, barH)
@@ -1622,6 +1806,20 @@ class OverlayManager(private val context: Context) {
     }
 
     private fun updateHandleLabel() {
+        val touchLocked = CaptureState.config.get().touchLockOverlays
+        val isAutoHidden = autoHiddenForCutscene || autoHiddenForDomain
+        val shown = overlaysVisible && (!isAutoHidden || manualOverrideAutoHide)
+
+        // Update micro-tool row: show during active gameplay OR full-map auto-hide (for 1-tap Sync).
+        handleToolRow?.visibility = if (overlaysVisible && !autoHiddenForDomain) View.VISIBLE else View.GONE
+        handleCalSyncBtn?.text = if (autoHiddenForCutscene && !manualOverrideAutoHide) "↻" else "🎯"
+        handleTouchLockBtn?.text = if (touchLocked) "🔒" else "👆"
+        handleTouchLockBtn?.background = makeRoundedBg(
+            Color.argb(215, if (touchLocked) 30 else 22, if (touchLocked) 48 else 27, if (touchLocked) 62 else 38),
+            if (touchLocked) Color.argb(210, 120, 235, 255) else Color.argb(175, 211, 188, 142),
+            12f,
+        )
+
         val flash = handleFlashText
         if (flash != null && System.currentTimeMillis() < handleFlashUntilMs) {
             handleView?.text = flash
@@ -1629,8 +1827,6 @@ class OverlayManager(private val context: Context) {
             return
         }
         val p = latestPose
-        val isAutoHidden = autoHiddenForCutscene || autoHiddenForDomain
-        val shown = overlaysVisible && (!isAutoHidden || manualOverrideAutoHide)
         val dot = if (p != null && p.hasValidCoords && !isAutoHidden) "●" else "○"
         handleView?.text = when {
             autoHiddenForDomain && !autoHiddenForCutscene && !manualOverrideAutoHide -> "○ DOM"

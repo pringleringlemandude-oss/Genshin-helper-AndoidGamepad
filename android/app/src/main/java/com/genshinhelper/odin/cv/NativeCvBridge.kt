@@ -176,6 +176,21 @@ data class FullMapSyncResult(
     val cvMs: Double,
 )
 
+data class MinimapCalibrationResult(
+    val ok: Boolean,
+    val cropX: Int,
+    val cropY: Int,
+    val cropSize: Int,
+    val centerX: Int,
+    val centerY: Int,
+    val radius: Int,
+    val ridgeScore: Double,
+    val arrowPixels: Int,
+    val screenW: Int,
+    val screenH: Int,
+    val reason: String?,
+)
+
 /**
  * JNI bridge to the pure-Rust `libgenshin_cv.so` library.
  *
@@ -619,6 +634,33 @@ object NativeCvBridge {
     external fun nativeListSavedRoutes(): String
 
     external fun nativeLoadSavedRoute(filename: String): String
+
+    fun autoCalibrateMinimap(bitmap: Bitmap): MinimapCalibrationResult {
+        if (!isLoaded) {
+            return MinimapCalibrationResult(false, 0, 0, 0, 0, 0, 0, 0.0, 0, bitmap.width, bitmap.height, "Native lib not loaded")
+        }
+        return try {
+            val o = JSONObject(nativeAutoCalibrateMinimap(bitmap))
+            MinimapCalibrationResult(
+                ok = o.optBoolean("ok", false),
+                cropX = o.optInt("crop_x", 0),
+                cropY = o.optInt("crop_y", 0),
+                cropSize = o.optInt("crop_size", 0),
+                centerX = o.optInt("center_x", 0),
+                centerY = o.optInt("center_y", 0),
+                radius = o.optInt("radius", 0),
+                ridgeScore = o.optDouble("ridge_score", 0.0),
+                arrowPixels = o.optInt("arrow_pixels", 0),
+                screenW = o.optInt("screen_w", bitmap.width),
+                screenH = o.optInt("screen_h", bitmap.height),
+                reason = if (o.isNull("reason")) null else o.optString("reason"),
+            )
+        } catch (t: Throwable) {
+            MinimapCalibrationResult(false, 0, 0, 0, 0, 0, 0, 0.0, 0, bitmap.width, bitmap.height, "Error: ${t.message}")
+        }
+    }
+
+    external fun nativeAutoCalibrateMinimap(bitmap: Bitmap): String
 
     external fun nativeDestroyTracker()
 }

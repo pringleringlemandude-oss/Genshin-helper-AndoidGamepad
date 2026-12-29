@@ -71,6 +71,7 @@ class MainActivity : Activity() {
     private lateinit var compassBarCheck: CheckBox
     private lateinit var autoHideCheck: CheckBox
     private lateinit var autoSyncFullMapCheck: CheckBox
+    private lateinit var touchLockCheck: CheckBox
     private lateinit var debugCropCheck: CheckBox
     private lateinit var saveDebugLogCheck: CheckBox
     private lateinit var diagStatusText: TextView
@@ -224,7 +225,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "Genshin Helper — Odin 2 Pro (v0.6.6)"
+            text = "Genshin Helper — Android (v0.7.0)"
             textSize = 18f
             setTextColor(Color.rgb(245, 224, 175))
         }
@@ -355,6 +356,17 @@ class MainActivity : Activity() {
                 notifyOverlayConfigChanged()
             }
         }
+        touchLockCheck = CheckBox(this).apply {
+            text = "Touch-Lock"
+            textSize = 11.5f
+            setTextColor(Color.rgb(252, 211, 77))
+            isChecked = config.touchLockOverlays
+            setPadding(10, 0, 0, 0)
+            setOnCheckedChangeListener { _, checked ->
+                updateConfig(config.copy(touchLockOverlays = checked))
+                notifyOverlayConfigChanged()
+            }
+        }
         debugCropCheck = CheckBox(this).apply {
             text = "Debug"
             textSize = 11.5f
@@ -371,6 +383,7 @@ class MainActivity : Activity() {
         toggleRow.addView(compassBarCheck)
         toggleRow.addView(autoHideCheck)
         toggleRow.addView(autoSyncFullMapCheck)
+        toggleRow.addView(touchLockCheck)
         toggleRow.addView(debugCropCheck)
         leftCol.addView(toggleRow)
 
@@ -591,8 +604,40 @@ class MainActivity : Activity() {
             orientation = LinearLayout.HORIZONTAL
             setPadding(0, 6, 0, 0)
         }
-        val resetBtn = makeButton("Reset Odin 2 (75,20,270)") {
-            updateConfig(CropConfig())
+        val autoCalBtn = makeButton("🎯 Auto-Calibrate") {
+            if (!CaptureState.isRunning.get()) {
+                Toast.makeText(
+                    this,
+                    "Tap 'Start Overlay', switch into Genshin open-world, then tap 🎯 on the right edge pill!",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } else {
+                Toast.makeText(
+                    this,
+                    "Switch to Genshin open-world and tap 🎯 on the right edge pill (calibrating in 3s...)",
+                    Toast.LENGTH_LONG,
+                ).show()
+                uiHandler.postDelayed({
+                    if (CaptureState.isRunning.get()) {
+                        startService(
+                            Intent(this, ScreenCaptureService::class.java)
+                                .setAction(ScreenCaptureService.ACTION_AUTO_CALIBRATE),
+                        )
+                    }
+                }, 3_000L)
+            }
+        }
+        val resetBtn = makeButton("Reset Default") {
+            val (sw, sh) = CropConfig.detectLandscapeScreenSize(this)
+            val def = CropConfig.defaultForScreen(sw, sh)
+            updateConfig(
+                config.copy(
+                    cropX = def.cropX,
+                    cropY = def.cropY,
+                    cropSize = def.cropSize,
+                    targetFps = CropConfig.DEFAULT_TARGET_FPS,
+                ),
+            )
             notifyOverlayConfigChanged()
         }
         clearDoneButton = makeButton("Clear Collected (0)") {
@@ -605,6 +650,7 @@ class MainActivity : Activity() {
             }
             refreshUi()
         }
+        footerRow.addView(autoCalBtn)
         footerRow.addView(resetBtn)
         footerRow.addView(clearDoneButton)
         leftCol.addView(footerRow)
@@ -651,7 +697,7 @@ class MainActivity : Activity() {
             }
         }
         exportLogButton = makeButton("Export Log") {
-            val file = SessionLogger.exportBugReport(this, "v0.6.6-odin2")
+            val file = SessionLogger.exportBugReport(this, "v0.7.0")
             if (file != null) {
                 Toast.makeText(
                     this,
@@ -846,10 +892,11 @@ class MainActivity : Activity() {
 
     private fun updateConfig(next: CropConfig) {
         val stats = CaptureState.stats.get()
-        val w = if (stats.captureWidth > 0) stats.captureWidth else 1920
-        val h = if (stats.captureHeight > 0) stats.captureHeight else 1080
+        val (dw, dh) = CropConfig.detectLandscapeScreenSize(this)
+        val w = if (stats.captureWidth > 0) stats.captureWidth else dw
+        val h = if (stats.captureHeight > 0) stats.captureHeight else dh
         config = next.clamped(w, h)
-        CropConfig.save(this, config)
+        CropConfig.save(this, config, w, h)
         CaptureState.config.set(config)
         refreshUi()
     }
@@ -961,12 +1008,18 @@ class MainActivity : Activity() {
             "Diagnostics: RAM-only ($ramEvents events · Disk: OFF${if (diskKb > 0) ", ${diskKb} KB saved" else ""})"
         }
 
+        config = CaptureState.config.get()
+        if (touchLockCheck.isChecked != config.touchLockOverlays) {
+            touchLockCheck.isChecked = config.touchLockOverlays
+        }
+
         xValueText.text = config.cropX.toString()
         yValueText.text = config.cropY.toString()
         sizeValueText.text = config.cropSize.toString()
         fpsValueText.text = config.targetFps.toString()
 
         cropSummaryText.text = "Crop: (${config.cropX}, ${config.cropY}) ${config.cropSize}x${config.cropSize} px"
+        val (dispW, dispH) = CropConfig.detectLandscapeScreenSize(this)
         telemetryText.text = if (running) {
             String.format(
                 "%dx%d | %.1f FPS | Crop %.2f ms | Frames %d",
@@ -977,7 +1030,7 @@ class MainActivity : Activity() {
                 stats.frameCount,
             )
         } else {
-            "Odin 2 Pro 1080p calibrated: (75, 20) 270x270 @ 10 FPS"
+            "Screen: ${dispW}x${dispH} — tap 🎯 on edge pill in-game to Auto-Calibrate"
         }
 
         previewView.updateBitmap(CaptureState.latestCropBitmap.get(), guides = true)

@@ -1,0 +1,4 @@
+# Align arm64-v8a ELF LOAD segments to 16 KB pages so libgenshin_cv.so works
+# cleanly on both Android 13 (4 KB pages) and Android 15/16/17 (16 KB pages).
+[target.aarch64-linux-android]
+rustflags = ["-C", "link-arg=-Wl,-z,max-page-size=16384"]

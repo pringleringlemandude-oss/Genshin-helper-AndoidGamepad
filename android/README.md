@@ -1,8 +1,11 @@
 # Genshin Helper — Android App (`android/`)
 
-Lightweight, strictly passive **Android 13+ (`minSdk 33`, `targetSdk 33`, `arm64-v8a`)** fork of [`tuanminh26596/Genshin-helper`](https://github.com/tuanminh26596/Genshin-helper) built for the **AYN Odin 2 Pro** (`1920×1080` landscape, Snapdragon 8 Gen 2, native controller mode).
+Lightweight, strictly passive **Android 13–16 (`minSdk 33`, `targetSdk 33`, `arm64-v8a`, 16 KB page-aligned)** fork of [`tuanminh26596/Genshin-helper`](https://github.com/tuanminh26596/Genshin-helper) for **AYN Odin 2 Pro**, **Android tablets** (e.g. Samsung Galaxy Tab S9 FE `16:10`), and **phones** (Controller & Touch modes).
 
-## What's Included (`v0.6.6-odin2`)
+## What's Included (`v0.7.0`)
+
+- **1-Tap Auto-Calibrate (`🎯`) & Per-Resolution Scaling:** Pure-Rust cyan-arrow + circular-rim minimap detector works across arbitrary aspect ratios (`16:9`, `16:10`, `20:9`) and Controller/Touch layouts, saving calibrations per screen resolution and scaling overlays automatically.
+- **Touchscreen Mode Helpers:** 1-tap **Touch-Through Lock (`👆`/`🔒`)** on the floating edge dock makes Small Map & Compass pass combat touches straight through to Genshin, plus 1-tap **`↻` Full-Map Sync** fallback when the in-game map is open.
 
 - **Pure-Rust CV Minimap & Full-Map Tracking (`rust/gh-android-jni`):** Reuses upstream `gh-core`, `gh-cv`, and `gh-net` (`rustls` + `ring`, zero OpenSSL, zero Windows dependencies) compiled to `arm64-v8a` (`libgenshin_cv.so`).
 - **Passive ~10 FPS Screen Capture (`MediaProjection`, API 33):** Zero-copy `AndroidBitmap_lockPixels` JNI bridge reading only the calibrated top-left minimap crop (`75, 20, 270×270`), plus ~1.5 Hz **Full-Screen Map (`M`) Auto-Sync** when you open the in-game map (with Chasm / Enkanomiya / Remuria / Ancient Sacred Mountain / Temple of Space / Nod-Krai submap head-to-head detection).

@@ -86,6 +86,9 @@ class ScreenCaptureService : Service() {
     // Full-Screen Map (M) Auto-Sync: lazily allocated ONLY when minimap is hidden (~1.5 Hz)
     private val minimapHiddenForFullMap = AtomicBoolean(false)
     private val fullMapBusy = AtomicBoolean(false)
+    private val forceFullMapSyncRequested = AtomicBoolean(false)
+    private val autoCalibrateRequested = AtomicBoolean(false)
+    private val autoCalibrateBusy = AtomicBoolean(false)
     private var lastFullMapCheckNs: Long = 0L
     private var lastFullMapLogNs: Long = 0L
     private var fullFrameBitmap: Bitmap? = null
@@ -236,6 +239,31 @@ class ScreenCaptureService : Service() {
                 return START_NOT_STICKY
             }
 
+            ACTION_AUTO_CALIBRATE -> {
+                autoCalibrateRequested.set(true)
+                mainHandler.post { overlayManager?.flashHandlePill("🎯 CAL...") }
+                return START_NOT_STICKY
+            }
+
+            ACTION_FORCE_FULL_MAP_SYNC -> {
+                forceFullMapSyncRequested.set(true)
+                lastFullMapCheckNs = 0L
+                mainHandler.post { overlayManager?.flashHandlePill("↻ SYNC...") }
+                return START_NOT_STICKY
+            }
+
+            ACTION_TOGGLE_TOUCH_LOCK -> {
+                val cur = CaptureState.config.get()
+                val next = cur.copy(touchLockOverlays = !cur.touchLockOverlays)
+                CropConfig.save(this, next, captureWidth, captureHeight)
+                CaptureState.config.set(next)
+                mainHandler.post {
+                    overlayManager?.applyTouchLockState()
+                    CaptureState.notifyUpdated()
+                }
+                return START_NOT_STICKY
+            }
+
             ACTION_START -> {
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 val resultData: Intent? = intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
@@ -367,7 +395,7 @@ class ScreenCaptureService : Service() {
         totalFrames = 0L
 
         CaptureState.isRunning.set(true)
-        CaptureState.config.set(CropConfig.load(this).clamped(captureWidth, captureHeight))
+        CaptureState.config.set(CropConfig.loadForScreen(this, captureWidth, captureHeight))
         if (HoYoLabCloudSync.isSignedIn(this)) {
             triggerCloudPullAsync()
         }
@@ -383,7 +411,7 @@ class ScreenCaptureService : Service() {
         SessionLogger.log(
             this,
             "SESSION",
-            "Started v0.6.6-odin2 capture ${captureWidth}x${captureHeight} profile=${com.genshinhelper.odin.cloud.AccountProfileStore.active(this).label}",
+            "Started v0.7.0 capture ${captureWidth}x${captureHeight} profile=${com.genshinhelper.odin.cloud.AccountProfileStore.active(this).label}",
         )
     }
 
@@ -554,12 +582,77 @@ class ScreenCaptureService : Service() {
                 }
             }
 
+            // 1-Tap Auto-Calibrate: locks onto the top-left minimap cyan arrow + metallic rim
+            // from one full screen frame on any resolution/aspect ratio (16:9, 16:10, 20:9, Touch/Controller).
+            if (autoCalibrateRequested.compareAndSet(true, false) &&
+                autoCalibrateBusy.compareAndSet(false, true)
+            ) {
+                val worker = cvHandler
+                val fullBmp = if (worker != null) copyFullFrameToBitmap(image) else null
+                if (worker != null && fullBmp != null) {
+                    val calCopy = fullBmp.copy(Bitmap.Config.ARGB_8888, false)
+                    worker.post {
+                        try {
+                            val cal = NativeCvBridge.autoCalibrateMinimap(calCopy)
+                            if (cal.ok && cal.cropSize >= CropConfig.MIN_CROP_SIZE) {
+                                val nextCfg = CaptureState.config.get().copy(
+                                    cropX = cal.cropX,
+                                    cropY = cal.cropY,
+                                    cropSize = cal.cropSize,
+                                ).clamped(cal.screenW, cal.screenH)
+                                CropConfig.save(this, nextCfg, cal.screenW, cal.screenH)
+                                CaptureState.config.set(nextCfg)
+                                val msg = String.format(
+                                    "Auto-calibrated %dx%d -> (%d,%d) %dpx ridge=%.2f arrow=%dpx",
+                                    cal.screenW,
+                                    cal.screenH,
+                                    nextCfg.cropX,
+                                    nextCfg.cropY,
+                                    nextCfg.cropSize,
+                                    cal.ridgeScore,
+                                    cal.arrowPixels,
+                                )
+                                Log.i(TAG, msg)
+                                SessionLogger.log(this, "CALIBRATE", msg)
+                                mainHandler.post {
+                                    overlayManager?.onAutoCalibrated(nextCfg, cal.ridgeScore)
+                                    android.widget.Toast.makeText(
+                                        this,
+                                        "Calibrated minimap: (${nextCfg.cropX}, ${nextCfg.cropY}) ${nextCfg.cropSize}px",
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                    CaptureState.notifyUpdated()
+                                }
+                            } else {
+                                val reason = cal.reason ?: "minimap not visible"
+                                Log.i(TAG, "Auto-calibrate failed: $reason")
+                                SessionLogger.log(this, "CALIBRATE", "Failed: $reason")
+                                mainHandler.post {
+                                    overlayManager?.flashHandlePill("✗ NO MAP")
+                                    android.widget.Toast.makeText(
+                                        this,
+                                        "Auto-calibrate: $reason",
+                                        android.widget.Toast.LENGTH_LONG,
+                                    ).show()
+                                }
+                            }
+                        } catch (t: Throwable) {
+                            Log.e(TAG, "Auto-calibrate exception: ${t.message}")
+                        } finally {
+                            calCopy.recycle()
+                            autoCalibrateBusy.set(false)
+                        }
+                    }
+                } else {
+                    autoCalibrateBusy.set(false)
+                }
+            }
+
             // Full-Screen Map (M) Auto-Sync: runs ONLY when the minimap is gone (e.g. player
-            // opened the in-game Map to re-anchor) at ~1.5 Hz, adding zero work during gameplay.
-            if (cfg.autoSyncFullMap &&
-                CaptureState.trackerReady.get() &&
-                minimapHiddenForFullMap.get() &&
-                (nowNs - lastFullMapCheckNs) >= FULL_MAP_POLL_INTERVAL_NS &&
+            // opened the in-game Map to re-anchor) at ~1.5 Hz, OR when manually tapped via edge pill.
+            val manualFullMap = forceFullMapSyncRequested.compareAndSet(true, false)
+            if (CaptureState.trackerReady.get() &&
+                (manualFullMap || (cfg.autoSyncFullMap && minimapHiddenForFullMap.get() && (nowNs - lastFullMapCheckNs) >= FULL_MAP_POLL_INTERVAL_NS)) &&
                 fullMapBusy.compareAndSet(false, true)
             ) {
                 lastFullMapCheckNs = nowNs
@@ -1019,6 +1112,9 @@ class ScreenCaptureService : Service() {
         const val ACTION_PROFILE_SWITCHED = "com.genshinhelper.odin.action.PROFILE_SWITCHED"
         const val ACTION_REFRESH_FILTER = "com.genshinhelper.odin.action.REFRESH_FILTER"
         const val ACTION_SAVE_SNAPSHOT = "com.genshinhelper.odin.action.SAVE_SNAPSHOT"
+        const val ACTION_AUTO_CALIBRATE = "com.genshinhelper.odin.action.AUTO_CALIBRATE"
+        const val ACTION_FORCE_FULL_MAP_SYNC = "com.genshinhelper.odin.action.FORCE_FULL_MAP_SYNC"
+        const val ACTION_TOGGLE_TOUCH_LOCK = "com.genshinhelper.odin.action.TOGGLE_TOUCH_LOCK"
 
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"

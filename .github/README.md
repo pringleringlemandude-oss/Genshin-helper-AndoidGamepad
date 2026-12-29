@@ -2,7 +2,7 @@
 
 [![Android Odin 2 APK Build](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/actions/workflows/android-build.yml/badge.svg?branch=android-odin2-v1)](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/actions/workflows/android-build.yml)
 
-A minimal, strictly passive **Android 13+ (`arm64-v8a`)** fork of [`tuanminh26596/Genshin-helper`](https://github.com/tuanminh26596/Genshin-helper) (MIT License) tailored for the **AYN Odin 2 Pro** (`1920×1080` landscape, Snapdragon 8 Gen 2, native controller mode) — and calibratable for other Android handhelds/tablets.
+A minimal, strictly passive **Android 13–16 (`arm64-v8a`, 16 KB page-aligned)** fork of [`tuanminh26596/Genshin-helper`](https://github.com/tuanminh26596/Genshin-helper) (MIT License) built for **AYN Odin 2 Pro**, **Android tablets** (e.g. Samsung Galaxy Tab S9 FE `16:10`), and **phones** — supporting both **Controller mode** and **Touchscreen mode**.
 
 > **Account safety note:** Even though this fork is 100% passive (screen-reading only — never reads game memory, never injects touch/controller input into the game), third-party overlays technically fall outside HoYoverse's Terms of Service. Test new builds on an alternate account first.
 
@@ -24,14 +24,17 @@ A minimal, strictly passive **Android 13+ (`arm64-v8a`)** fork of [`tuanminh2659
 3. **Optional — Enable controller hotkeys & HoYoLAB sync:**
    - Tap **`Enable Key Service`** → turn on **`Genshin Helper M1/M2 Back Buttons`** in Android Accessibility Settings to use Odin 2 paddles (`M1`/`M2`) and standard controller chords.
    - Tap **`Sign in (Main)`** *(100% optional)* if you want two-way pin sync with HoYoLAB Interactive Map / PC Genshin-Helper.
-4. **Start & play:** Tap **`Start Overlay`**, accept Android's screen-capture prompt, and switch into Genshin Impact.
-   - *Using a different 16:9 / handheld device?* Adjust **`Crop X / Y / Size`** in the main screen until the live preview neatly frames your top-left minimap.
+4. **Start & play:** Tap **`Start Overlay`**, accept Android's screen-capture prompt *(on Android 14–16, choose **"Entire screen"**)*, and switch into Genshin Impact.
+   - *Using a new device, tablet, or Touch mode?* Stand anywhere in the open world and tap **`🎯`** on the right-edge pill to **Auto-Calibrate** your top-left minimap in 1 tap (saved per screen resolution).
+   - *Android 14–16 / Samsung One UI Accessibility tip:* If Android greys out the Key Service toggle for a sideloaded APK, open **Settings → Apps → Genshin Helper → 3-dot menu → Allow restricted settings** once.
 
 ---
 
-## Features (`v0.6.6-odin2` — AYN Odin 2 Pro Edition)
+## Features (`v0.7.0` — Multi-Device Handheld, Tablet & Touch Edition)
 
-- **Pure-Rust Computer Vision Tracking (`rust/gh-android-jni`):** Reuses upstream `gh-core`, `gh-cv`, and `gh-net` compiled directly to `arm64-v8a` (`libgenshin_cv.so`) using **`rustls`** (zero OpenSSL, zero OpenCV C++ DLLs, zero Windows code).
+- **1-Tap Auto-Calibrate (`🎯`) & Multi-Device Scaling:** Automatically detects the top-left minimap (cyan player arrow + circular metallic rim ridge) on any screen size, aspect ratio (`16:9`, `16:10`, `20:9`), or Controller/Touch HUD, saving calibrations per screen resolution and scaling overlays cleanly.
+- **Touchscreen Mode Ready:** Includes a 1-tap **Touch-Through Lock (`👆`/`🔒`)** on the right-edge micro-dock so right-thumb combat taps pass straight through the Small Map & Compass into Genshin, plus a 1-tap **`↻` Sync** fallback when the full map is open.
+- **Pure-Rust Computer Vision Tracking (`rust/gh-android-jni`):** Reuses upstream `gh-core`, `gh-cv`, and `gh-net` compiled directly to `arm64-v8a` (`libgenshin_cv.so`, 16 KB ELF page-aligned for Android 13–16) using **`rustls`** (zero OpenSSL, zero OpenCV C++ DLLs, zero Windows code).
 - **Lightweight ~10 FPS Screen Capture (`MediaProjection`, API 33):** Captures only the calibrated top-left minimap square (`75, 20, 270×270` on `1920×1080`) and passes pixels zero-copy into Rust via `AndroidBitmap_lockPixels`.
 - **Full-Screen Map (`M`) Auto-Sync:** When you open the in-game map (View/Map button), checks the full screen at ~1.5 FPS using an Android-scaled zoom slider & blue player arrow detector + upstream `locate_view_with_sift_fallback` (with submap head-to-head challenge for Chasm / Enkanomiya / Remuria / Ancient Sacred Mountain / Temple of Space / Nod-Krai), locking on in ~100–170 ms and flashing the edge pill green (`✓ SYNCED`).
 - **On-Device HoYoLAB Map, Submap & Pin Data:** Downloads official public HoYoLAB map metadata, terrain rasters, HD color `.webp` tiles, pin locations (auto-syncing Teyvat plus any submap you enter), underground cave overlays, and pin guide notes/community screenshots straight to `/sdcard/Android/data/com.genshinhelper.odin/files/`.
@@ -63,7 +66,7 @@ Everything in this fork is open-source and designed to be verifiable in a few mi
   - [`HoYoLabCloudSync.kt`](../android/app/src/main/java/com/genshinhelper/odin/cloud/HoYoLabCloudSync.kt) stores session cookies strictly in Android's private app storage (`MODE_PRIVATE`, with `android:allowBackup="false"` in [`AndroidManifest.xml`](../android/app/src/main/AndroidManifest.xml) so Google Cloud Backup never uploads them) and sends them **only** to `sg-public-api.hoyolab.com/common/map_user/ys_obc/...`.
   - *Extra peace of mind:* HoYoLAB Interactive Map tracking works with a **separate, unlinked HoYoLAB account** — you don't need to sign in with the account linked to your main Genshin UID.
 - **Opt-In, PII-Scrubbed Diagnostics ([`SessionLogger.kt`](../android/app/src/main/java/com/genshinhelper/odin/capture/SessionLogger.kt)):** By default, zero log files are written to disk during gameplay. When you tap **`Export Log`** (or enable opt-in **`Save Debug Log`** for troubleshooting), exported files contain only tracking diagnostics (map ID, coordinates, match confidence, auto-hide events, device model) and automatically redact any token/cookie/UID patterns.
-- **Minimal Permissions & Key-Only Accessibility Service:** Only 4 permissions are declared in [`AndroidManifest.xml`](../android/app/src/main/AndroidManifest.xml) (`FOREGROUND_SERVICE`, `POST_NOTIFICATIONS`, `SYSTEM_ALERT_WINDOW`, `INTERNET`). The optional hotkey service ([`OdinBackButtonService.kt`](../android/app/src/main/java/com/genshinhelper/odin/input/OdinBackButtonService.kt), [`odin_back_button_service.xml`](../android/app/src/main/res/xml/odin_back_button_service.xml)) explicitly sets `canRetrieveWindowContent="false"` and `canPerformGestures="false"` — it cannot read screen text or tap anything on your behalf.
+- **Minimal Permissions & Key-Only Accessibility Service:** Only 5 permissions are declared in [`AndroidManifest.xml`](../android/app/src/main/AndroidManifest.xml) (`FOREGROUND_SERVICE`, `FOREGROUND_SERVICE_MEDIA_PROJECTION`, `POST_NOTIFICATIONS`, `SYSTEM_ALERT_WINDOW`, `INTERNET`). The optional hotkey service ([`OdinBackButtonService.kt`](../android/app/src/main/java/com/genshinhelper/odin/input/OdinBackButtonService.kt), [`odin_back_button_service.xml`](../android/app/src/main/res/xml/odin_back_button_service.xml)) explicitly sets `canRetrieveWindowContent="false"` and `canPerformGestures="false"` — it cannot read screen text or tap anything on your behalf.
 - **Transparent Cloud Builds:** Every downloadable APK is compiled directly from this repository's source by [`.github/workflows/android-build.yml`](./workflows/android-build.yml).
 
 ---
