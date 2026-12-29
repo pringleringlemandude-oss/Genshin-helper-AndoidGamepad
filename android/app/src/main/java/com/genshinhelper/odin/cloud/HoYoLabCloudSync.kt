@@ -46,7 +46,7 @@ object HoYoLabCloudSync {
 
     private const val API_BASE = "https://sg-public-api.hoyolab.com/common/map_user/ys_obc"
     private const val USER_AGENT =
-        "Mozilla/5.0 (Linux; Android 13; Odin2) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
+        "Mozilla/5.0 (Linux; Android 13; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/126.0.0.0 Mobile Safari/537.36"
 
     private val cloudExecutor = Executors.newSingleThreadExecutor { r ->
         Thread(r, "HoYoLabCloudWorker").apply { isDaemon = true }

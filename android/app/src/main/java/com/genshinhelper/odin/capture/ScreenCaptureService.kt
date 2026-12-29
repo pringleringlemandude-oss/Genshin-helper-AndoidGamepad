@@ -264,6 +264,11 @@ class ScreenCaptureService : Service() {
                 return START_NOT_STICKY
             }
 
+            ACTION_RESET_OVERLAY_LAYOUT -> {
+                mainHandler.post { overlayManager?.resetLayoutToDefaults() }
+                return START_NOT_STICKY
+            }
+
             ACTION_START -> {
                 val resultCode = intent.getIntExtra(EXTRA_RESULT_CODE, Activity.RESULT_CANCELED)
                 val resultData: Intent? = intent.getParcelableExtra(EXTRA_RESULT_DATA, Intent::class.java)
@@ -411,7 +416,7 @@ class ScreenCaptureService : Service() {
         SessionLogger.log(
             this,
             "SESSION",
-            "Started v0.7.0 capture ${captureWidth}x${captureHeight} profile=${com.genshinhelper.odin.cloud.AccountProfileStore.active(this).label}",
+            "Started v1.0.0 capture ${captureWidth}x${captureHeight} profile=${com.genshinhelper.odin.cloud.AccountProfileStore.active(this).label}",
         )
     }
 
@@ -730,6 +735,17 @@ class ScreenCaptureService : Service() {
                     }
                 } else {
                     fullMapBusy.set(false)
+                }
+            }
+
+            // Free the ~27 MB full-screen scratch buffers whenever back in normal gameplay
+            // (keeps RAM footprint lean on 6–8 GB devices like Samsung tablets so Android doesn't kill Genshin).
+            if (!minimapHiddenForFullMap.get() && !fullMapBusy.get() && !autoCalibrateBusy.get()) {
+                if (fullFrameBitmap != null) {
+                    fullFrameBitmap?.recycle()
+                    fullFrameBitmap = null
+                    fullFramePackedBuf = null
+                    fullFrameRowBytes = ByteArray(0)
                 }
             }
 
@@ -1115,6 +1131,7 @@ class ScreenCaptureService : Service() {
         const val ACTION_AUTO_CALIBRATE = "com.genshinhelper.odin.action.AUTO_CALIBRATE"
         const val ACTION_FORCE_FULL_MAP_SYNC = "com.genshinhelper.odin.action.FORCE_FULL_MAP_SYNC"
         const val ACTION_TOGGLE_TOUCH_LOCK = "com.genshinhelper.odin.action.TOGGLE_TOUCH_LOCK"
+        const val ACTION_RESET_OVERLAY_LAYOUT = "com.genshinhelper.odin.action.RESET_OVERLAY_LAYOUT"
 
         const val EXTRA_RESULT_CODE = "extra_result_code"
         const val EXTRA_RESULT_DATA = "extra_result_data"

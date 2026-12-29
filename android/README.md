@@ -2,10 +2,10 @@
 
 Lightweight, strictly passive **Android 13–16 (`minSdk 33`, `targetSdk 33`, `arm64-v8a`, 16 KB page-aligned)** fork of [`tuanminh26596/Genshin-helper`](https://github.com/tuanminh26596/Genshin-helper) for **AYN Odin 2 Pro**, **Android tablets** (e.g. Samsung Galaxy Tab S9 FE `16:10`), and **phones** (Controller & Touch modes).
 
-## What's Included (`v0.7.0`)
+## What's Included (`v1.0.0`)
 
-- **1-Tap Auto-Calibrate (`🎯`) & Per-Resolution Scaling:** Pure-Rust cyan-arrow + circular-rim minimap detector works across arbitrary aspect ratios (`16:9`, `16:10`, `20:9`) and Controller/Touch layouts, saving calibrations per screen resolution and scaling overlays automatically.
-- **Touchscreen Mode Helpers:** 1-tap **Touch-Through Lock (`👆`/`🔒`)** on the floating edge dock makes Small Map & Compass pass combat touches straight through to Genshin, plus 1-tap **`↻` Full-Map Sync** fallback when the in-game map is open.
+- **1-Tap Auto-Calibrate (`🎯`) & Per-Resolution Scaling:** Pure-Rust cyan-arrow + circular-rim minimap detector works across arbitrary aspect ratios (`16:9`, `16:10`, `20:9`) and Controller/Touch layouts, saving calibrations per screen resolution with tablet-scaled defaults + `Reset Layout`.
+- **Touchscreen Mode Helpers:** 1-tap **Touch-Through Lock (`👆`/`🔒`)** on the floating edge dock makes **all 3 overlays** (Small Map, Mini Guide, and 360° Compass) pass combat touches straight through to Genshin, plus 1-tap **`↻` Full-Map Sync** fallback when the in-game map is open.
 
 - **Pure-Rust CV Minimap & Full-Map Tracking (`rust/gh-android-jni`):** Reuses upstream `gh-core`, `gh-cv`, and `gh-net` (`rustls` + `ring`, zero OpenSSL, zero Windows dependencies) compiled to `arm64-v8a` (`libgenshin_cv.so`).
 - **Passive ~10 FPS Screen Capture (`MediaProjection`, API 33):** Zero-copy `AndroidBitmap_lockPixels` JNI bridge reading only the calibrated top-left minimap crop (`75, 20, 270×270`), plus ~1.5 Hz **Full-Screen Map (`M`) Auto-Sync** when you open the in-game map (with Chasm / Enkanomiya / Remuria / Ancient Sacred Mountain / Temple of Space / Nod-Krai submap head-to-head detection).
@@ -45,7 +45,7 @@ Because all Android code is isolated in `rust/gh-android-jni/`, `android/`, and 
    git push -u origin android-odin2-sync-test
    ```
 4. **Download & test the new APK:**
-   - Open your fork on GitHub → **Actions** tab → click the latest **Android Odin 2 APK Build** run → download **`GenshinHelper-Odin2-arm64-v8a-apk`** (unzip to get `app-debug.apk`).
+   - Open your fork on GitHub → **Actions** tab → click the latest **Android APK Build & Release** run → download **`GenshinHelper-Android-arm64-v8a-apk`** (unzip to get `app-debug.apk`).
    - Install onto your Odin 2 Pro and test in-game!
 5. **If it works great, merge it into `android-odin2-v1`:**
    ```powershell

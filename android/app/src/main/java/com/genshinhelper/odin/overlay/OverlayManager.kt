@@ -80,16 +80,28 @@ class OverlayManager(private val context: Context) {
 
     private fun scaled(basePx: Int): Int = (basePx * uiScale()).toInt()
 
+    /**
+     * Extra scaling for Small Map & Mini Guide on large high-res tablets (e.g. Tab S9 FE 2304x1440)
+     * while keeping 1080p handhelds (Odin 2 Pro) at 1.0x and 360° Compass at standard `uiScale()`.
+     */
+    private fun panelScale(): Float {
+        val (_, sh) = screenSize()
+        val base = uiScale()
+        return if (sh >= 1200) (base * 1.38f).coerceAtMost(2.2f) else base
+    }
+
+    private fun panelScaled(basePx: Int): Int = (basePx * panelScale()).toInt()
+
     // Window 2: Independent Small Map overlay
     private var mapRoot: LinearLayout? = null
     private var mapParams: WindowManager.LayoutParams? = null
     private var smallMapView: SmallMapView? = null
     private var mapHeaderText: TextView? = null
     private var filterButton: Button? = null
-    private var mapWidthPx: Int = prefs.getInt(KEY_MAP_W, scaled(DEFAULT_MAP_W))
-        .coerceIn(scaled(MIN_MAP_W), scaled(MAX_MAP_W))
-    private var mapHeightPx: Int = prefs.getInt(KEY_MAP_H, scaled(DEFAULT_MAP_H))
-        .coerceIn(scaled(MIN_MAP_H), scaled(MAX_MAP_H))
+    private var mapWidthPx: Int = prefs.getInt(KEY_MAP_W, panelScaled(DEFAULT_MAP_W))
+        .coerceIn(panelScaled(MIN_MAP_W), panelScaled(MAX_MAP_W))
+    private var mapHeightPx: Int = prefs.getInt(KEY_MAP_H, panelScaled(DEFAULT_MAP_H))
+        .coerceIn(panelScaled(MIN_MAP_H), panelScaled(MAX_MAP_H))
 
     // Window 3: Independent resizable Mini Guide overlay
     private var guideRoot: LinearLayout? = null
@@ -102,10 +114,10 @@ class OverlayManager(private val context: Context) {
     private var guideDoneBtn: Button? = null
     private var guideTipBtn: Button? = null
     private var guideLockBtn: Button? = null
-    private var guideWidthPx: Int = prefs.getInt(KEY_GUIDE_W, scaled(DEFAULT_GUIDE_W))
-        .coerceIn(scaled(MIN_GUIDE_W), scaled(MAX_GUIDE_W))
-    private var guideBodyHeightPx: Int = prefs.getInt(KEY_GUIDE_BODY_H, scaled(DEFAULT_GUIDE_BODY_H))
-        .coerceIn(scaled(MIN_GUIDE_BODY_H), scaled(MAX_GUIDE_BODY_H))
+    private var guideWidthPx: Int = prefs.getInt(KEY_GUIDE_W, panelScaled(DEFAULT_GUIDE_W))
+        .coerceIn(panelScaled(MIN_GUIDE_W), panelScaled(MAX_GUIDE_W))
+    private var guideBodyHeightPx: Int = prefs.getInt(KEY_GUIDE_BODY_H, panelScaled(DEFAULT_GUIDE_BODY_H))
+        .coerceIn(panelScaled(MIN_GUIDE_BODY_H), panelScaled(MAX_GUIDE_BODY_H))
 
     // Window 4: Compact 360° Directional Compass Bar (Mini-HUD)
     private var compassRoot: CompassBarView? = null
@@ -842,8 +854,9 @@ class OverlayManager(private val context: Context) {
     }
 
     /**
-     * Toggles `FLAG_NOT_TOUCHABLE` on Small Map & 360° Compass Bar so right-thumb combat taps
-     * in Touchscreen mode pass straight through into Genshin Impact without accidental drags.
+     * Toggles `FLAG_NOT_TOUCHABLE` on ALL 3 overlays (Small Map, Mini Guide, and 360° Compass)
+     * so touches pass straight through into Genshin Impact during Touchscreen gameplay/combat.
+     * The floating right-edge pill stays clickable so you can tap `🔒` anytime to unlock.
      */
     fun applyTouchLockState() {
         val locked = CaptureState.config.get().touchLockOverlays
@@ -862,8 +875,29 @@ class OverlayManager(private val context: Context) {
                     }
                 }
                 root.background = makeRoundedBg(
-                    Color.argb(if (locked) 215 else 232, 18, 22, 32),
+                    Color.argb(if (locked) 210 else 232, 18, 22, 32),
                     if (locked) Color.argb(145, 130, 225, 255) else Color.argb(185, 211, 188, 142),
+                    12f,
+                )
+            }
+        }
+        guideRoot?.let { root ->
+            guideParams?.let { p ->
+                val nextFlags = if (locked) {
+                    p.flags or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+                } else {
+                    p.flags and WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE.inv()
+                }
+                if (p.flags != nextFlags) {
+                    p.flags = nextFlags
+                    try {
+                        wm.updateViewLayout(root, p)
+                    } catch (_: Throwable) {
+                    }
+                }
+                root.background = makeRoundedBg(
+                    Color.argb(if (locked) 212 else 236, 20, 24, 34),
+                    if (locked) Color.argb(145, 130, 225, 255) else Color.argb(190, 211, 188, 142),
                     12f,
                 )
             }
@@ -885,6 +919,38 @@ class OverlayManager(private val context: Context) {
             }
         }
         updateHandleLabel()
+    }
+
+    /**
+     * Clears saved overlay positions & custom sizes so all 3 overlays snap back to fresh
+     * screen-scaled defaults (useful on tablets or after dragging an overlay off-corner).
+     */
+    fun resetLayoutToDefaults() {
+        prefs.edit()
+            .remove(KEY_HANDLE_Y)
+            .remove(KEY_MAP_X)
+            .remove(KEY_MAP_Y)
+            .remove(KEY_MAP_W)
+            .remove(KEY_MAP_H)
+            .remove(KEY_GUIDE_X)
+            .remove(KEY_GUIDE_Y)
+            .remove(KEY_GUIDE_W)
+            .remove(KEY_GUIDE_BODY_H)
+            .remove(KEY_COMPASS_X)
+            .remove(KEY_COMPASS_Y)
+            .apply()
+
+        mapWidthPx = panelScaled(DEFAULT_MAP_W).coerceIn(panelScaled(MIN_MAP_W), panelScaled(MAX_MAP_W))
+        mapHeightPx = panelScaled(DEFAULT_MAP_H).coerceIn(panelScaled(MIN_MAP_H), panelScaled(MAX_MAP_H))
+        guideWidthPx = panelScaled(DEFAULT_GUIDE_W).coerceIn(panelScaled(MIN_GUIDE_W), panelScaled(MAX_GUIDE_W))
+        guideBodyHeightPx = panelScaled(DEFAULT_GUIDE_BODY_H)
+            .coerceIn(panelScaled(MIN_GUIDE_BODY_H), panelScaled(MAX_GUIDE_BODY_H))
+
+        detachAll()
+        syncVisibility()
+        redrawSmallMap()
+        refreshGuideHeaderOnly()
+        flashHandlePill("✓ RESET SIZE", 2_000L)
     }
 
     fun detachAll() {
@@ -1174,8 +1240,8 @@ class OverlayManager(private val context: Context) {
         card.addView(bottomBar)
 
         val (sw, _) = screenSize()
-        val defaultX = sw - mapWidthPx - 68
-        val defaultY = 152
+        val defaultX = sw - mapWidthPx - scaled(72)
+        val defaultY = scaled(180)
         val rawX = prefs.getInt(KEY_MAP_X, defaultX)
         val rawY = prefs.getInt(KEY_MAP_Y, defaultY)
         val (safeX, safeY) = clampOutsideMinimapBox(rawX, rawY, mapWidthPx, mapHeightPx + 54)
@@ -1211,8 +1277,8 @@ class OverlayManager(private val context: Context) {
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    val newW = (startW + (event.rawX - downX).toInt()).coerceIn(scaled(MIN_MAP_W), scaled(MAX_MAP_W))
-                    val newH = (startH + (event.rawY - downY).toInt()).coerceIn(scaled(MIN_MAP_H), scaled(MAX_MAP_H))
+                    val newW = (startW + (event.rawX - downX).toInt()).coerceIn(panelScaled(MIN_MAP_W), panelScaled(MAX_MAP_W))
+                    val newH = (startH + (event.rawY - downY).toInt()).coerceIn(panelScaled(MIN_MAP_H), panelScaled(MAX_MAP_H))
                     mapWidthPx = newW
                     mapHeightPx = newH
                     params.width = newW
@@ -1412,8 +1478,8 @@ class OverlayManager(private val context: Context) {
                 }
 
                 MotionEvent.ACTION_MOVE -> {
-                    val newW = (startW + (event.rawX - downX).toInt()).coerceIn(scaled(MIN_GUIDE_W), scaled(MAX_GUIDE_W))
-                    val newH = (startBodyH + (event.rawY - downY).toInt()).coerceIn(scaled(MIN_GUIDE_BODY_H), scaled(MAX_GUIDE_BODY_H))
+                    val newW = (startW + (event.rawX - downX).toInt()).coerceIn(panelScaled(MIN_GUIDE_W), panelScaled(MAX_GUIDE_W))
+                    val newH = (startBodyH + (event.rawY - downY).toInt()).coerceIn(panelScaled(MIN_GUIDE_BODY_H), panelScaled(MAX_GUIDE_BODY_H))
                     guideWidthPx = newW
                     guideBodyHeightPx = newH
                     params.width = newW

@@ -1,10 +1,12 @@
-name: Android Odin 2 APK Build
+name: Android APK Build & Release
 
 on:
   push:
     branches:
       - "android-odin2-*"
       - "main"
+    tags:
+      - "v*"
     paths:
       - "android/**"
       - "rust/gh-android-jni/**"
@@ -18,7 +20,7 @@ on:
   workflow_dispatch:
 
 permissions:
-  contents: read
+  contents: write
 
 concurrency:
   group: android-odin2-${{ github.ref }}
@@ -104,10 +106,26 @@ jobs:
           ./gradlew assembleDebug --no-daemon
           ls -lh app/build/outputs/apk/debug/app-debug.apk
 
-      - name: Upload downloadable Odin 2 APK
+      - name: Upload downloadable Android APK artifact
         uses: actions/upload-artifact@v4
         with:
-          name: GenshinHelper-Odin2-arm64-v8a-apk
+          name: GenshinHelper-Android-arm64-v8a-apk
           path: android/app/build/outputs/apk/debug/app-debug.apk
           retention-days: 30
           if-no-files-found: error
+
+      - name: Publish GitHub Release (on v* tag push)
+        if: startsWith(github.ref, 'refs/tags/v')
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          TAG="${GITHUB_REF_NAME}"
+          APK_OUT="GenshinHelper-Android-${TAG}-arm64-v8a.apk"
+          cp android/app/build/outputs/apk/debug/app-debug.apk "${APK_OUT}"
+          if gh release view "${TAG}" >/dev/null 2>&1; then
+            gh release upload "${TAG}" "${APK_OUT}" --clobber
+          else
+            gh release create "${TAG}" "${APK_OUT}" \
+              --title "Genshin Helper Android ${TAG}" \
+              --notes "Pure-Rust passive Android 13–16 (arm64-v8a, 16 KB page-aligned) companion powered by upstream Genshin-Helper v5.16.0. Supports Controller mode (Xbox / PS4 / PS5 / Odin 2 paddles) and Touchscreen mode, 1-tap Auto-Calibrate, Full-Screen Map Auto-Sync, Underground Caves, 360° Compass, Farming Routes, Main/Alt HoYoLAB Cloud Profiles, and Privacy-First Opt-In Diagnostics."
+          fi

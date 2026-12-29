@@ -225,7 +225,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "Genshin Helper — Android (v0.7.0)"
+            text = "Genshin Helper — Android (v1.0.0)"
             textSize = 18f
             setTextColor(Color.rgb(245, 224, 175))
         }
@@ -529,7 +529,7 @@ class MainActivity : Activity() {
             startActivity(Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS))
             Toast.makeText(
                 this,
-                "Enable 'Genshin Helper M1/M2 Back Buttons' under Downloaded Apps",
+                "Enable 'Genshin Helper Gamepad Hotkeys' under Installed / Downloaded Apps",
                 Toast.LENGTH_LONG,
             ).show()
         }
@@ -552,7 +552,7 @@ class MainActivity : Activity() {
         hotkeyBox.addView(upstreamChordsCheck)
 
         val hkTip = TextView(this).apply {
-            text = "Odin 2 M1/M2 paddles work out of the box (BUTTON_C / BUTTON_Z); R3/L3 chords work on any standard Android controller."
+            text = "Works with Xbox / PS4 / PS5 / GameSir / Backbone controllers (R3/L3 chords) + optional rear paddles (M1/M2)."
             textSize = 10f
             setTextColor(Color.rgb(160, 175, 200))
             setPadding(0, 2, 0, 0)
@@ -627,7 +627,7 @@ class MainActivity : Activity() {
                 }, 3_000L)
             }
         }
-        val resetBtn = makeButton("Reset Default") {
+        val resetBtn = makeButton("Reset Crop") {
             val (sw, sh) = CropConfig.detectLandscapeScreenSize(this)
             val def = CropConfig.defaultForScreen(sw, sh)
             updateConfig(
@@ -639,6 +639,19 @@ class MainActivity : Activity() {
                 ),
             )
             notifyOverlayConfigChanged()
+        }
+        val resetLayoutBtn = makeButton("Reset Layout") {
+            getSharedPreferences("genshin_helper_odin_overlay_pos", MODE_PRIVATE)
+                .edit()
+                .clear()
+                .apply()
+            if (CaptureState.isRunning.get()) {
+                startService(
+                    Intent(this, ScreenCaptureService::class.java)
+                        .setAction(ScreenCaptureService.ACTION_RESET_OVERLAY_LAYOUT),
+                )
+            }
+            Toast.makeText(this, "Reset Small Map, Guide & Compass to screen defaults", Toast.LENGTH_SHORT).show()
         }
         clearDoneButton = makeButton("Clear Collected (0)") {
             collectedStore.clearAll()
@@ -652,6 +665,7 @@ class MainActivity : Activity() {
         }
         footerRow.addView(autoCalBtn)
         footerRow.addView(resetBtn)
+        footerRow.addView(resetLayoutBtn)
         footerRow.addView(clearDoneButton)
         leftCol.addView(footerRow)
 
@@ -697,7 +711,7 @@ class MainActivity : Activity() {
             }
         }
         exportLogButton = makeButton("Export Log") {
-            val file = SessionLogger.exportBugReport(this, "v0.7.0")
+            val file = SessionLogger.exportBugReport(this, "v1.0.0")
             if (file != null) {
                 Toast.makeText(
                     this,
@@ -970,7 +984,7 @@ class MainActivity : Activity() {
             LearnTarget.MARK_DONE_M1 -> "LISTENING: Press Left Back Button (M1) now..."
             LearnTarget.NEXT_PIN_M2 -> "LISTENING: Press Right Back Button (M2) now..."
             LearnTarget.NONE ->
-                "Back Buttons (${if (svcEnabled) "ACTIVE" else "OFF"}): M1[Mark]=$m1Label | M2[Next]=$m2Label"
+                "Gamepad Hotkeys (${if (svcEnabled) "ACTIVE" else "OFF"}): M1[Mark]=$m1Label | M2[Next]=$m2Label"
         }
         hotkeyStatusText.setTextColor(
             when {
@@ -990,7 +1004,7 @@ class MainActivity : Activity() {
             running ->
                 "Overlay: RUNNING (download map data to enable CV tracking)"
             else ->
-                "Overlay: STOPPED (tap 'Start Overlay', then switch to Genshin Impact)"
+                "Overlay: STOPPED — tip: tap 'Start Overlay' BEFORE launching Genshin so Android doesn't reload the game"
         }
 
         coordsText.text = pose?.formatCompact()
@@ -1050,7 +1064,7 @@ class MainActivity : Activity() {
         startActivity(intent)
         Toast.makeText(
             this,
-            "Enable 'Display over other apps' for Genshin Helper (Odin 2)",
+            "Enable 'Display over other apps' for Genshin Helper",
             Toast.LENGTH_LONG,
         ).show()
     }

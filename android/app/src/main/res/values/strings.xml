@@ -1,4 +1,4 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
-    <string name="back_button_service_desc">Listens ONLY for your chosen Odin 2 M1/M2 back buttons to mark pins or jump to the next pin while the overlay is active. Never reads game screen content or sends game inputs.</string>
+    <string name="back_button_service_desc">Listens ONLY for gamepad hotkeys (controller chords and optional rear paddles like M1/M2) while the overlay is active. Never reads screen content or sends inputs into any game.</string>
 </resources>

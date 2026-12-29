@@ -1,39 +1,43 @@
-# Genshin Helper — Android Fork (AYN Odin 2 Pro)
+# Genshin Helper — Android Fork (Handhelds, Tablets & Touch)
 
-[![Android Odin 2 APK Build](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/actions/workflows/android-build.yml/badge.svg?branch=android-odin2-v1)](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/actions/workflows/android-build.yml)
+[![Android APK Build](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/actions/workflows/android-build.yml/badge.svg?branch=android-odin2-v1)](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/actions/workflows/android-build.yml)
 
-A minimal, strictly passive **Android 13–16 (`arm64-v8a`, 16 KB page-aligned)** fork of [`tuanminh26596/Genshin-helper`](https://github.com/tuanminh26596/Genshin-helper) (MIT License) built for **AYN Odin 2 Pro**, **Android tablets** (e.g. Samsung Galaxy Tab S9 FE `16:10`), and **phones** — supporting both **Controller mode** and **Touchscreen mode**.
+A minimal, strictly passive **Android 13–16 (`arm64-v8a`, 16 KB page-aligned)** fork of [`tuanminh26596/Genshin-helper`](https://github.com/tuanminh26596/Genshin-helper) (MIT License, synced to upstream **`v5.16.0`**) tested on **AYN Odin 2 Pro (`1920×1080`, Android 13)** and **Samsung Galaxy Tab S9 FE (`2304×1440`, Android 16)** — supporting both **Controller mode** and **Touchscreen mode**.
 
 > **Account safety note:** Even though this fork is 100% passive (screen-reading only — never reads game memory, never injects touch/controller input into the game), third-party overlays technically fall outside HoYoverse's Terms of Service. Test new builds on an alternate account first.
 
 ---
 
-## Download Latest Cloud-Built APK
+## Download APK
 
-1. Open the [**Actions → Android Odin 2 APK Build**](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/actions/workflows/android-build.yml) tab *(requires signing in to a free GitHub account to download Actions artifacts)*.
-2. Click the latest green run on `android-odin2-v1`.
-3. Scroll down to **Artifacts** and download **`GenshinHelper-Odin2-arm64-v8a-apk`**.
-4. Unzip to get `app-debug.apk` and install it on your AYN Odin 2 Pro (via the Files app or `adb install -r app-debug.apk`).
+### Option 1 — Direct Download (Recommended, No GitHub Login Needed)
+1. Open [**Releases → Latest**](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/releases/latest).
+2. Under **Assets**, tap **`GenshinHelper-Android-v1.0.0-arm64-v8a.apk`** to download directly on your handheld, tablet, or phone.
+3. Install via your device's Files app (or `adb install -r GenshinHelper-Android-v1.0.0-arm64-v8a.apk`).
+
+### Option 2 — Latest Dev Build (GitHub Actions)
+Open the [**Actions → Android APK Build & Release**](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/actions/workflows/android-build.yml) tab, click the latest green run on `android-odin2-v1`, and download **`GenshinHelper-Android-arm64-v8a-apk`** *(requires a GitHub account)*.
 
 ---
 
 ## Quick Start (First-Time Setup)
 
-1. **Install & grant Overlay permission:** Open **Genshin Helper (Odin 2)** and allow **"Display over other apps"** when prompted.
+1. **Install & grant Overlay permission:** Open **Genshin Helper** and allow **"Display over other apps"** when prompted.
 2. **Download map data on-device:** Tap **`Download Map Data`** (~15–20 MB from HoYoLAB's public map API; cached privately on your device).
 3. **Optional — Enable controller hotkeys & HoYoLAB sync:**
-   - Tap **`Enable Key Service`** → turn on **`Genshin Helper M1/M2 Back Buttons`** in Android Accessibility Settings to use Odin 2 paddles (`M1`/`M2`) and standard controller chords.
+   - Tap **`Enable Key Service`** → turn on **`Genshin Helper Gamepad Hotkeys`** in Android Accessibility Settings to use standard controller chords (Xbox / PS4 / PS5 / GameSir / Backbone) and optional rear paddles (`M1`/`M2`).
    - Tap **`Sign in (Main)`** *(100% optional)* if you want two-way pin sync with HoYoLAB Interactive Map / PC Genshin-Helper.
-4. **Start & play:** Tap **`Start Overlay`**, accept Android's screen-capture prompt *(on Android 14–16, choose **"Entire screen"**)*, and switch into Genshin Impact.
+4. **Start Overlay FIRST, then launch Genshin:** Tap **`Start Overlay`**, accept Android's screen-capture prompt *(on Android 14–16, choose **"Entire screen"**)*, and then open Genshin Impact.
    - *Using a new device, tablet, or Touch mode?* Stand anywhere in the open world and tap **`🎯`** on the right-edge pill to **Auto-Calibrate** your top-left minimap in 1 tap (saved per screen resolution).
-   - *Android 14–16 / Samsung One UI Accessibility tip:* If Android greys out the Key Service toggle for a sideloaded APK, open **Settings → Apps → Genshin Helper → 3-dot menu → Allow restricted settings** once.
+   - *Samsung One UI / 6–8 GB RAM tip:* Starting the overlay **before** launching Genshin prevents Samsung from closing Genshin in the background. If you do switch apps mid-game, open Samsung **Recents → tap Genshin Impact's app icon → "Keep open"** so Samsung won't force Genshin to reload!
+   - *Android 14–16 / Samsung Accessibility tip:* If Android greys out the Key Service toggle for a sideloaded APK, open **Settings → Apps → Genshin Helper → 3-dot menu → Allow restricted settings** once.
 
 ---
 
-## Features (`v0.7.0` — Multi-Device Handheld, Tablet & Touch Edition)
+## Features (`v1.0.0` — Multi-Device Handheld, Tablet & Touch Edition)
 
-- **1-Tap Auto-Calibrate (`🎯`) & Multi-Device Scaling:** Automatically detects the top-left minimap (cyan player arrow + circular metallic rim ridge) on any screen size, aspect ratio (`16:9`, `16:10`, `20:9`), or Controller/Touch HUD, saving calibrations per screen resolution and scaling overlays cleanly.
-- **Touchscreen Mode Ready:** Includes a 1-tap **Touch-Through Lock (`👆`/`🔒`)** on the right-edge micro-dock so right-thumb combat taps pass straight through the Small Map & Compass into Genshin, plus a 1-tap **`↻` Sync** fallback when the full map is open.
+- **1-Tap Auto-Calibrate (`🎯`) & Multi-Device Scaling:** Automatically detects the top-left minimap (cyan player arrow + circular metallic rim ridge) on any screen size, aspect ratio (`16:9`, `16:10`, `20:9`), or Controller/Touch HUD, saving calibrations per screen resolution with tablet-scaled Small Map & Mini Guide defaults (plus **`Reset Layout`**).
+- **Touchscreen Mode Ready:** Includes a 1-tap **Touch-Through Lock (`👆`/`🔒`)** on the right-edge micro-dock that makes **all 3 overlays** (Small Map, Mini Guide, and 360° Compass) 100% click-through during combat, plus a 1-tap **`↻` Sync** fallback when the full map is open.
 - **Pure-Rust Computer Vision Tracking (`rust/gh-android-jni`):** Reuses upstream `gh-core`, `gh-cv`, and `gh-net` compiled directly to `arm64-v8a` (`libgenshin_cv.so`, 16 KB ELF page-aligned for Android 13–16) using **`rustls`** (zero OpenSSL, zero OpenCV C++ DLLs, zero Windows code).
 - **Lightweight ~10 FPS Screen Capture (`MediaProjection`, API 33):** Captures only the calibrated top-left minimap square (`75, 20, 270×270` on `1920×1080`) and passes pixels zero-copy into Rust via `AndroidBitmap_lockPixels`.
 - **Full-Screen Map (`M`) Auto-Sync:** When you open the in-game map (View/Map button), checks the full screen at ~1.5 FPS using an Android-scaled zoom slider & blue player arrow detector + upstream `locate_view_with_sift_fallback` (with submap head-to-head challenge for Chasm / Enkanomiya / Remuria / Ancient Sacred Mountain / Temple of Space / Nod-Krai), locking on in ~100–170 ms and flashing the edge pill green (`✓ SYNCED`).

@@ -9,7 +9,7 @@
 
     <application
         android:allowBackup="false"
-        android:label="Genshin Helper (Odin 2)"
+        android:label="Genshin Helper"
         android:supportsRtl="false"
         android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
 
@@ -44,7 +44,7 @@
             android:name=".input.OdinBackButtonService"
             android:enabled="true"
             android:exported="true"
-            android:label="Genshin Helper M1/M2 Back Buttons"
+            android:label="Genshin Helper Gamepad Hotkeys"
             android:permission="android.permission.BIND_ACCESSIBILITY_SERVICE">
             <intent-filter>
                 <action android:name="android.accessibilityservice.AccessibilityService" />
