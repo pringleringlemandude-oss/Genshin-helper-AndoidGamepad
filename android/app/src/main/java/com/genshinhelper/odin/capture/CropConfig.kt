@@ -20,6 +20,7 @@ data class CropConfig(
     val showCompassBar: Boolean = true,
     val autoHideInCutscenes: Boolean = true,
     val autoSyncFullMap: Boolean = true,
+    val saveDebugLog: Boolean = false,
     val showDebugCropOverlay: Boolean = false,
 ) {
     fun clamped(screenWidth: Int, screenHeight: Int): CropConfig {
@@ -52,6 +53,7 @@ data class CropConfig(
         private const val KEY_COMPASS_BAR = "show_compass_bar"
         private const val KEY_AUTO_HIDE = "auto_hide_cutscenes"
         private const val KEY_AUTO_SYNC_FULL_MAP = "auto_sync_full_map"
+        private const val KEY_SAVE_DEBUG_LOG = "save_debug_log"
         private const val KEY_DEBUG_CROP = "show_debug_crop_overlay"
 
         fun load(context: Context): CropConfig {
@@ -66,6 +68,7 @@ data class CropConfig(
                 showCompassBar = p.getBoolean(KEY_COMPASS_BAR, true),
                 autoHideInCutscenes = p.getBoolean(KEY_AUTO_HIDE, true),
                 autoSyncFullMap = p.getBoolean(KEY_AUTO_SYNC_FULL_MAP, true),
+                saveDebugLog = p.getBoolean(KEY_SAVE_DEBUG_LOG, false),
                 showDebugCropOverlay = p.getBoolean(KEY_DEBUG_CROP, false),
             )
         }
@@ -82,6 +85,7 @@ data class CropConfig(
                 .putBoolean(KEY_COMPASS_BAR, config.showCompassBar)
                 .putBoolean(KEY_AUTO_HIDE, config.autoHideInCutscenes)
                 .putBoolean(KEY_AUTO_SYNC_FULL_MAP, config.autoSyncFullMap)
+                .putBoolean(KEY_SAVE_DEBUG_LOG, config.saveDebugLog)
                 .putBoolean(KEY_DEBUG_CROP, config.showDebugCropOverlay)
                 .apply()
         }

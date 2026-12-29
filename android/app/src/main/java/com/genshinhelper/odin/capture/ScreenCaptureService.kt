@@ -383,7 +383,7 @@ class ScreenCaptureService : Service() {
         SessionLogger.log(
             this,
             "SESSION",
-            "Started v0.6.5-odin2 capture ${captureWidth}x${captureHeight} profile=${com.genshinhelper.odin.cloud.AccountProfileStore.active(this).label}",
+            "Started v0.6.6-odin2 capture ${captureWidth}x${captureHeight} profile=${com.genshinhelper.odin.cloud.AccountProfileStore.active(this).label}",
         )
     }
 

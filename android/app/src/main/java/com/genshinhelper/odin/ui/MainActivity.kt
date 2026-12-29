@@ -23,6 +23,7 @@ import android.widget.Toast
 import com.genshinhelper.odin.capture.CaptureState
 import com.genshinhelper.odin.capture.CropConfig
 import com.genshinhelper.odin.capture.ScreenCaptureService
+import com.genshinhelper.odin.capture.SessionLogger
 import com.genshinhelper.odin.cloud.AccountProfile
 import com.genshinhelper.odin.cloud.AccountProfileStore
 import com.genshinhelper.odin.cloud.HoYoLabCloudSync
@@ -35,10 +36,10 @@ import com.genshinhelper.odin.overlay.PinFilterStore
 import kotlin.concurrent.thread
 
 /**
- * Landscape control panel for AYN Odin 2 Pro (1920x1080) — v0.4.2:
- * - On-device HoYoLAB map data + public pin sync (rustls)
- * - Separate, drag-to-resize Small Map + Mini Guide overlays (with tight minimap safe zone)
- * - Odin 2 Pro M1 (Left Back = Mark Done) & M2 (Right Back = Next Pin) hotkey learner
+ * Landscape control panel for AYN Odin 2 Pro (1920x1080) — v0.6.6:
+ * - On-device HoYoLAB map, submap, cave overlay & pin sync (rustls)
+ * - Separate, drag-to-resize Small Map + 360° Compass Bar + Mini Guide overlays
+ * - Full-Screen Map (M) Auto-Sync, Farming Routes, Main/Alt Profile Switcher & Opt-In Debug Log
  */
 class MainActivity : Activity() {
 
@@ -71,6 +72,10 @@ class MainActivity : Activity() {
     private lateinit var autoHideCheck: CheckBox
     private lateinit var autoSyncFullMapCheck: CheckBox
     private lateinit var debugCropCheck: CheckBox
+    private lateinit var saveDebugLogCheck: CheckBox
+    private lateinit var diagStatusText: TextView
+    private lateinit var exportLogButton: Button
+    private lateinit var clearLogButton: Button
     private lateinit var routeStatusText: TextView
     private lateinit var autoRouteButton: Button
     private lateinit var importRouteButton: Button
@@ -219,7 +224,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "Genshin Helper — Odin 2 Pro (v0.6.5)"
+            text = "Genshin Helper — Odin 2 Pro (v0.6.6)"
             textSize = 18f
             setTextColor(Color.rgb(245, 224, 175))
         }
@@ -604,6 +609,75 @@ class MainActivity : Activity() {
         footerRow.addView(clearDoneButton)
         leftCol.addView(footerRow)
 
+        // Privacy-first Diagnostics card (RAM-only by default; opt-in disk log + Export / Clear)
+        val diagBox = LinearLayout(this).apply {
+            orientation = LinearLayout.VERTICAL
+            setBackgroundColor(Color.rgb(22, 27, 38))
+            setPadding(10, 8, 10, 8)
+            layoutParams = LinearLayout.LayoutParams(
+                LinearLayout.LayoutParams.MATCH_PARENT,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+            ).apply {
+                setMargins(0, 6, 0, 4)
+            }
+        }
+        diagStatusText = TextView(this).apply {
+            textSize = 11f
+            setTextColor(Color.rgb(175, 200, 225))
+            setPadding(0, 0, 0, 4)
+        }
+        diagBox.addView(diagStatusText)
+
+        val diagRow = LinearLayout(this).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
+        }
+        saveDebugLogCheck = CheckBox(this).apply {
+            text = "Save Debug Log"
+            textSize = 11f
+            setTextColor(Color.rgb(215, 225, 240))
+            isChecked = config.saveDebugLog
+            setOnCheckedChangeListener { _, checked ->
+                updateConfig(config.copy(saveDebugLog = checked))
+                Toast.makeText(
+                    this@MainActivity,
+                    if (checked) {
+                        "Opt-in disk logging ON (files/logs/session.log — zero cookies/UIDs)"
+                    } else {
+                        "Disk logging OFF (RAM-only ring buffer)"
+                    },
+                    Toast.LENGTH_SHORT,
+                ).show()
+            }
+        }
+        exportLogButton = makeButton("Export Log") {
+            val file = SessionLogger.exportBugReport(this, "v0.6.6-odin2")
+            if (file != null) {
+                Toast.makeText(
+                    this,
+                    "Saved scrubbed report: logs/${file.name}",
+                    Toast.LENGTH_LONG,
+                ).show()
+            } else {
+                Toast.makeText(this, "Could not write diagnostic report", Toast.LENGTH_SHORT).show()
+            }
+            refreshUi()
+        }
+        clearLogButton = makeButton("Clear Log") {
+            val removed = SessionLogger.clearLogs(this)
+            Toast.makeText(
+                this,
+                "Cleared RAM log & deleted $removed file(s)",
+                Toast.LENGTH_SHORT,
+            ).show()
+            refreshUi()
+        }
+        diagRow.addView(saveDebugLogCheck)
+        diagRow.addView(exportLogButton)
+        diagRow.addView(clearLogButton)
+        diagBox.addView(diagRow)
+        leftCol.addView(diagBox)
+
         leftScroll.addView(leftCol)
         root.addView(leftScroll)
 
@@ -878,6 +952,14 @@ class MainActivity : Activity() {
 
         collectedStore.reloadFromDisk()
         clearDoneButton.text = "Clear Collected (${collectedStore.count()})"
+
+        val ramEvents = SessionLogger.bufferedEventCount()
+        val diskKb = SessionLogger.diskLogBytes(this) / 1024L
+        diagStatusText.text = if (config.saveDebugLog) {
+            "Diagnostics: Disk Log ON (RAM: $ramEvents events · Disk: ${diskKb} KB · zero cookies/UIDs)"
+        } else {
+            "Diagnostics: RAM-only ($ramEvents events · Disk: OFF${if (diskKb > 0) ", ${diskKb} KB saved" else ""})"
+        }
 
         xValueText.text = config.cropX.toString()
         yValueText.text = config.cropY.toString()

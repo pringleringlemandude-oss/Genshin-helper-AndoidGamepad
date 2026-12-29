@@ -1,17 +1,23 @@
-# Genshin Helper — Minimal Android Fork (AYN Odin 2 Pro)
+# Genshin Helper — Android App (`android/`)
 
-Lightweight, passive Android 13 fork of [`tuanminh26596/Genshin-helper`](https://github.com/tuanminh26596/Genshin-helper) built specifically for the **AYN Odin 2 Pro** (`1920x1080` landscape, Snapdragon 8 Gen 2, native controller mode).
+Lightweight, strictly passive **Android 13+ (`minSdk 33`, `targetSdk 33`, `arm64-v8a`)** fork of [`tuanminh26596/Genshin-helper`](https://github.com/tuanminh26596/Genshin-helper) built for the **AYN Odin 2 Pro** (`1920×1080` landscape, Snapdragon 8 Gen 2, native controller mode).
 
-## What's Included (v1)
-- **Pure-Rust CV minimap tracking (`rust/gh-android-jni`):** Reuses upstream `gh-core`, `gh-cv`, and `gh-net` (`rustls` + `ring`, zero OpenSSL, zero Windows dependencies) compiled to `arm64-v8a` (`libgenshin_cv.so`).
-- **Passive ~10 FPS capture (`MediaProjection` API 33):** Zero-copy `AndroidBitmap_lockPixels` JNI bridge reading only the calibrated Odin 2 Pro top-left minimap square (`75, 20, 270x270`).
-- **On-device HoYoLAB map & pin download:** Fetches public map metadata, terrain rasters, HD color `.webp` tiles, pin locations, and official pin notes/screenshots straight to `/sdcard/Android/data/com.genshinhelper.odin/files/`.
-- **Two separate, draggable & drag-to-resize (`⤡`) overlays:**
-  - **Small Map** (native hardware-accelerated Canvas radar + live FOV cone + nearby pins)
-  - **Mini Guide** (collapsible card with notes, screenshot, `✓ Done`, `Next ›`)
-  - **Tight self-capture avoidance:** Clamped strictly outside the top-left minimap crop box (`(59, 4)` to `(361, 306)`).
-- **AYN Odin 2 Pro back-button hotkeys:** Passive key-only `AccessibilityService` (`M1` / `BUTTON_C` = Mark Done, `M2` / `BUTTON_Z` = Next Pin) with zero interference on Genshin controller inputs.
-- **Two-way HoYoLAB Cloud Sync:** Optional one-time HoYoLAB login pulls your PC marked pins on startup and pushes every `M1` / `✓ Done` press directly to HoYoLAB Cloud.
+## What's Included (`v0.6.6-odin2`)
+
+- **Pure-Rust CV Minimap & Full-Map Tracking (`rust/gh-android-jni`):** Reuses upstream `gh-core`, `gh-cv`, and `gh-net` (`rustls` + `ring`, zero OpenSSL, zero Windows dependencies) compiled to `arm64-v8a` (`libgenshin_cv.so`).
+- **Passive ~10 FPS Screen Capture (`MediaProjection`, API 33):** Zero-copy `AndroidBitmap_lockPixels` JNI bridge reading only the calibrated top-left minimap crop (`75, 20, 270×270`), plus ~1.5 Hz **Full-Screen Map (`M`) Auto-Sync** when you open the in-game map (with Chasm / Enkanomiya / Remuria / Ancient Sacred Mountain / Temple of Space / Nod-Krai submap head-to-head detection).
+- **On-Device HoYoLAB Map, Submap & Pin Data:** Fetches public map metadata, terrain rasters, HD color `.webp` tiles, pin locations (auto-syncing any submap you enter), underground cave map layers, and multi-tip community comments/screenshots straight to `/sdcard/Android/data/com.genshinhelper.odin/files/`.
+- **Three Separate, Draggable Overlays (`FLAG_NOT_FOCUSABLE`):**
+  - **Small Map:** Native hardware-accelerated `Canvas` radar with HD terrain tiles, underground cave overlays + floor cycle (`⇅`), farming route polylines, live FOV cone, and searchable Pin Picker.
+  - **360° Directional Compass Bar:** Slim floating Mini-HUD with live camera-relative directional arrow, distance, elevation (`▲`/`▼`), route stop, and **Target Lock (`🔒`)**.
+  - **Mini Guide:** Drag-to-resize (`⤡`), collapsible card with **Multi-Tip Community Comments & Photos (`Tip 1/N`)**, `✓ Done`, and `Next ›`.
+  - **Smart Auto-Hide & Safe Placement:** Clamped strictly outside the top-left minimap box and automatically hides during cutscenes, dialogue, menus, full-screen map (`○ AUTO`), and Domains / Spiral Abyss / Teapot (`○ DOM`).
+- **Farming Routes:** 1-click **Auto-Route Nearby** (upstream TSP solver) + PC **`.ghroute.json`** import with proximity auto-advance and off-route detour support.
+- **Burst-Free Gamepad Hotkeys (`Y` Untouched!):** Passive key-only `AccessibilityService` (`canRetrieveWindowContent="false"`, `canPerformGestures="false"`):
+  - **Odin 2 Pro Back Paddles:** `M1` (`BUTTON_C`) = Mark Done · `M2` (`BUTTON_Z`) = Next Pin / Route Stop.
+  - **Standard Controller Chords:** `R3+X` Mark · `R3+B` Undo · `R3+RB` Next · `R3+LB` Target Lock · `R3+A` Next Tip · `L3+A` *(or `R3+D-Pad Up/Down`)* Cycle Floor · `L3+B` Toggle Guide · `L3+X` Clear Lock/Detour · `L3+RB` Toggle Map · `L3+LB` Hide/Show All.
+- **Two-Way HoYoLAB Cloud Sync + Main/Alt Profile Switcher:** Optional login with isolated cookies and local pin caches per profile (`Main` / `Alt`).
+- **Privacy-First Opt-In Diagnostics:** RAM-only 350-event ring buffer by default (zero disk writes), with opt-in **`Save Debug Log`**, scrubbed **`Export Log`**, and **`Clear Log`**.
 
 > **Account safety note:** Even though this fork is purely passive (screen-reading only), third-party overlays technically sit outside HoYoverse's Terms of Service. Always test new builds on an alternate account first.
 
