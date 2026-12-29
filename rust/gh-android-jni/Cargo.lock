@@ -450,7 +450,7 @@ dependencies = [
 
 [[package]]
 name = "gh-core"
-version = "5.15.0"
+version = "5.16.0"
 dependencies = [
  "md-5",
  "serde",
@@ -461,7 +461,7 @@ dependencies = [
 
 [[package]]
 name = "gh-cv"
-version = "5.15.0"
+version = "5.16.0"
 dependencies = [
  "gh-core",
  "image",
@@ -475,9 +475,10 @@ dependencies = [
 
 [[package]]
 name = "gh-net"
-version = "5.15.0"
+version = "5.16.0"
 dependencies = [
  "axum",
+ "flate2",
  "gh-core",
  "image",
  "rand 0.9.5",

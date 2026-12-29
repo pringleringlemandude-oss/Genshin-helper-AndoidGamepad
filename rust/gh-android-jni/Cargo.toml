@@ -4,7 +4,7 @@
 
 [package]
 name = "gh-android-jni"
-version = "5.15.0"
+version = "5.16.0"
 edition = "2024"
 rust-version = "1.92"
 license = "MIT"
