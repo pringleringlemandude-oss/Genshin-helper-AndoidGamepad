@@ -99,18 +99,48 @@ jobs:
         with:
           gradle-home-cache-cleanup: true
 
-      - name: Build Android 13 debug APK (arm64-v8a)
+      - name: Decode permanent Android signing keystore (if configured)
+        id: signing
+        env:
+          KEYSTORE_B64: ${{ secrets.ANDROID_KEYSTORE_BASE64 }}
+        run: |
+          if [ -n "${KEYSTORE_B64}" ]; then
+            echo "${KEYSTORE_B64}" | base64 --decode > "${RUNNER_TEMP}/release.jks"
+            echo "ANDROID_KEYSTORE_PATH=${RUNNER_TEMP}/release.jks" >> "$GITHUB_ENV"
+            echo "signed=true" >> "$GITHUB_OUTPUT"
+            echo "Permanent signing keystore loaded."
+          else
+            if [[ "${GITHUB_REF}" == refs/tags/v* ]]; then
+              echo "::error::Missing ANDROID_KEYSTORE_BASE64 secret — refusing to publish a randomly signed release APK!"
+              exit 1
+            fi
+            echo "signed=false" >> "$GITHUB_OUTPUT"
+            echo "No signing secret found (PR/fork build) — falling back to debug keystore."
+          fi
+
+      - name: Build Android APK (arm64-v8a)
+        env:
+          ANDROID_KEYSTORE_PASSWORD: ${{ secrets.ANDROID_KEYSTORE_PASSWORD }}
+          ANDROID_KEY_ALIAS: ${{ secrets.ANDROID_KEY_ALIAS }}
+          ANDROID_KEY_PASSWORD: ${{ secrets.ANDROID_KEY_PASSWORD }}
         run: |
           chmod +x android/gradlew
           cd android
-          ./gradlew assembleDebug --no-daemon
-          ls -lh app/build/outputs/apk/debug/app-debug.apk
+          if [ "${{ steps.signing.outputs.signed }}" = "true" ]; then
+            ./gradlew assembleRelease --no-daemon
+            APK_PATH="android/app/build/outputs/apk/release/app-release.apk"
+          else
+            ./gradlew assembleDebug --no-daemon
+            APK_PATH="android/app/build/outputs/apk/debug/app-debug.apk"
+          fi
+          echo "APK_PATH=${APK_PATH}" >> "$GITHUB_ENV"
+          ls -lh "../${APK_PATH}"
 
       - name: Upload downloadable Android APK artifact
         uses: actions/upload-artifact@v4
         with:
           name: GenshinHelper-Android-arm64-v8a-apk
-          path: android/app/build/outputs/apk/debug/app-debug.apk
+          path: ${{ env.APK_PATH }}
           retention-days: 30
           if-no-files-found: error
 
@@ -121,11 +151,11 @@ jobs:
         run: |
           TAG="${GITHUB_REF_NAME}"
           APK_OUT="GenshinHelper-Android-${TAG}-arm64-v8a.apk"
-          cp android/app/build/outputs/apk/debug/app-debug.apk "${APK_OUT}"
+          cp "${APK_PATH}" "${APK_OUT}"
           if gh release view "${TAG}" >/dev/null 2>&1; then
             gh release upload "${TAG}" "${APK_OUT}" --clobber
           else
             gh release create "${TAG}" "${APK_OUT}" \
               --title "Genshin Helper Android ${TAG}" \
-              --notes "Pure-Rust passive Android 13–16 (arm64-v8a, 16 KB page-aligned) companion powered by upstream Genshin-Helper v5.16.0. Supports Controller mode (Xbox / PS4 / PS5 / Odin 2 paddles) and Touchscreen mode, 1-tap Auto-Calibrate, Full-Screen Map Auto-Sync, Underground Caves, 360° Compass, Farming Routes, Main/Alt HoYoLAB Cloud Profiles, and Privacy-First Opt-In Diagnostics."
+              --notes "Permanently signed pure-Rust passive Android 13–16 (arm64-v8a, 16 KB page-aligned) companion powered by upstream Genshin-Helper v5.16.0. Future releases update seamlessly in-place with zero login/pin resets! Supports Controller mode (Xbox / PS4 / PS5 / Odin 2 paddles) and Touchscreen mode, 1-tap Auto-Calibrate, Full-Screen Map Auto-Sync, Underground Caves, 360° Compass, Farming Routes, Main/Alt HoYoLAB Cloud Profiles, and Privacy-First Opt-In Diagnostics."
           fi

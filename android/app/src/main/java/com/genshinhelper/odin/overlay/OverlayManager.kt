@@ -1391,14 +1391,23 @@ class OverlayManager(private val context: Context) {
         contentScroll.addView(contentInner)
         body.addView(contentScroll)
 
-        // Bottom action bar: Done / Next + drag-to-resize corner grip (⤡)
+        // Bottom action bar: horizontally scrollable buttons on the left + ALWAYS-visible resize grip (⤡) on the right
         val btnRow = LinearLayout(context).apply {
             orientation = LinearLayout.HORIZONTAL
             gravity = Gravity.CENTER_VERTICAL
             setPadding(0, 5, 0, 0)
         }
-        val spacer = View(context).apply {
-            layoutParams = LinearLayout.LayoutParams(0, 1, 1f)
+        val btnScroll = android.widget.HorizontalScrollView(context).apply {
+            isHorizontalScrollBarEnabled = false
+            layoutParams = LinearLayout.LayoutParams(
+                0,
+                LinearLayout.LayoutParams.WRAP_CONTENT,
+                1f,
+            )
+        }
+        val btnInner = LinearLayout(context).apply {
+            orientation = LinearLayout.HORIZONTAL
+            gravity = Gravity.CENTER_VERTICAL
         }
         val doneBtn = makeMiniBtn("✓ Done") {
             val cur = selectedPin ?: return@makeMiniBtn
@@ -1425,16 +1434,17 @@ class OverlayManager(private val context: Context) {
         }
         val resizeGrip = TextView(context).apply {
             text = "⤡"
-            textSize = 15f
+            textSize = 16f
             setTextColor(Color.rgb(252, 211, 77))
             gravity = Gravity.CENTER
-            setPadding(12, 2, 4, 0)
+            setPadding(12, 4, 6, 4)
         }
-        btnRow.addView(doneBtn)
-        btnRow.addView(nextBtn)
-        btnRow.addView(tipBtn)
-        btnRow.addView(lockBtn)
-        btnRow.addView(spacer)
+        btnInner.addView(doneBtn)
+        btnInner.addView(nextBtn)
+        btnInner.addView(tipBtn)
+        btnInner.addView(lockBtn)
+        btnScroll.addView(btnInner)
+        btnRow.addView(btnScroll)
         btnRow.addView(resizeGrip)
         body.addView(btnRow)
         card.addView(body)
@@ -1967,7 +1977,7 @@ class OverlayManager(private val context: Context) {
         private const val MIN_MAP_H = 136
         private const val MAX_MAP_H = 440
 
-        private const val DEFAULT_GUIDE_W = 280
+        private const val DEFAULT_GUIDE_W = 312
         private const val DEFAULT_GUIDE_BODY_H = 190
         private const val MIN_GUIDE_W = 190
         private const val MAX_GUIDE_W = 680

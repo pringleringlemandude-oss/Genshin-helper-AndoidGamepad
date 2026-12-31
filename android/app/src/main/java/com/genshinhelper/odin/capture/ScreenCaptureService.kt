@@ -416,7 +416,7 @@ class ScreenCaptureService : Service() {
         SessionLogger.log(
             this,
             "SESSION",
-            "Started v1.0.0 capture ${captureWidth}x${captureHeight} profile=${com.genshinhelper.odin.cloud.AccountProfileStore.active(this).label}",
+            "Started v1.0.1 capture ${captureWidth}x${captureHeight} profile=${com.genshinhelper.odin.cloud.AccountProfileStore.active(this).label}",
         )
     }
 

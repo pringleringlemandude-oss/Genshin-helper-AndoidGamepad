@@ -225,7 +225,7 @@ class MainActivity : Activity() {
         }
 
         val title = TextView(this).apply {
-            text = "Genshin Helper — Android (v1.0.0)"
+            text = "Genshin Helper — Android (v1.0.1)"
             textSize = 18f
             setTextColor(Color.rgb(245, 224, 175))
         }
@@ -711,7 +711,7 @@ class MainActivity : Activity() {
             }
         }
         exportLogButton = makeButton("Export Log") {
-            val file = SessionLogger.exportBugReport(this, "v1.0.0")
+            val file = SessionLogger.exportBugReport(this, "v1.0.1")
             if (file != null) {
                 Toast.makeText(
                     this,

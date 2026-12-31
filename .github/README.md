@@ -1,6 +1,6 @@
 # Genshin Helper — Android Fork (Handhelds, Tablets & Touch)
 
-[![Android APK Build](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/actions/workflows/android-build.yml/badge.svg?branch=android-odin2-v1)](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/actions/workflows/android-build.yml)
+[![Android APK Build](https://github.com/pringleringlemandude-oss/Genshin-helper-Android/actions/workflows/android-build.yml/badge.svg?branch=android-odin2-v1)](https://github.com/pringleringlemandude-oss/Genshin-helper-Android/actions/workflows/android-build.yml)
 
 A minimal, strictly passive **Android 13–16 (`arm64-v8a`, 16 KB page-aligned)** fork of [`tuanminh26596/Genshin-helper`](https://github.com/tuanminh26596/Genshin-helper) (MIT License, synced to upstream **`v5.16.0`**) tested on **AYN Odin 2 Pro (`1920×1080`, Android 13)** and **Samsung Galaxy Tab S9 FE (`2304×1440`, Android 16)** — supporting both **Controller mode** and **Touchscreen mode**.
 
@@ -11,12 +11,12 @@ A minimal, strictly passive **Android 13–16 (`arm64-v8a`, 16 KB page-aligned)*
 ## Download APK
 
 ### Option 1 — Direct Download (Recommended, No GitHub Login Needed)
-1. Open [**Releases → Latest**](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/releases/latest).
-2. Under **Assets**, tap **`GenshinHelper-Android-v1.0.0-arm64-v8a.apk`** to download directly on your handheld, tablet, or phone.
-3. Install via your device's Files app (or `adb install -r GenshinHelper-Android-v1.0.0-arm64-v8a.apk`).
+1. Open [**Releases → Latest**](https://github.com/pringleringlemandude-oss/Genshin-helper-Android/releases/latest).
+2. Under **Assets**, tap **`GenshinHelper-Android-v1.0.1-arm64-v8a.apk`** (or the latest version) to download directly on your handheld, tablet, or phone.
+3. Install via your device's Files app (or `adb install -r GenshinHelper-Android-*.apk`). *(Permanently signed starting in `v1.0.1` so all future releases update smoothly in-place without resetting logins or settings!)*
 
 ### Option 2 — Latest Dev Build (GitHub Actions)
-Open the [**Actions → Android APK Build & Release**](https://github.com/pringleringlemandude-oss/Genshin-helper-AndoidGamepad/actions/workflows/android-build.yml) tab, click the latest green run on `android-odin2-v1`, and download **`GenshinHelper-Android-arm64-v8a-apk`** *(requires a GitHub account)*.
+Open the [**Actions → Android APK Build & Release**](https://github.com/pringleringlemandude-oss/Genshin-helper-Android/actions/workflows/android-build.yml) tab, click the latest green run on `android-odin2-v1`, and download **`GenshinHelper-Android-arm64-v8a-apk`** *(requires a GitHub account)*.
 
 ---
 
@@ -34,7 +34,7 @@ Open the [**Actions → Android APK Build & Release**](https://github.com/pringl
 
 ---
 
-## Features (`v1.0.0` — Multi-Device Handheld, Tablet & Touch Edition)
+## Features (`v1.0.1` — Multi-Device Handheld, Tablet & Touch Edition)
 
 - **1-Tap Auto-Calibrate (`🎯`) & Multi-Device Scaling:** Automatically detects the top-left minimap (cyan player arrow + circular metallic rim ridge) on any screen size, aspect ratio (`16:9`, `16:10`, `20:9`), or Controller/Touch HUD, saving calibrations per screen resolution with tablet-scaled Small Map & Mini Guide defaults (plus **`Reset Layout`**).
 - **Touchscreen Mode Ready:** Includes a 1-tap **Touch-Through Lock (`👆`/`🔒`)** on the right-edge micro-dock that makes **all 3 overlays** (Small Map, Mini Guide, and 360° Compass) 100% click-through during combat, plus a 1-tap **`↻` Sync** fallback when the full map is open.
